@@ -117,7 +117,10 @@ func TestComplianceSuiteAndFederationAndListChanged(t *testing.T) {
 			Name:       "forgekit",
 			ToolPrefix: "forgekit.",
 			Caller:     fedClient,
-			TokenExchanger: func(_ context.Context, _ string, _ mcp.Principal) (string, error) {
+			TokenExchanger: func(_ context.Context, _ string, p mcp.Principal) (string, error) {
+				if p.Subject == "bob" {
+					return "tok-bob", nil
+				}
 				return "tok-alice", nil
 			},
 		}},
@@ -137,6 +140,13 @@ func TestComplianceSuiteAndFederationAndListChanged(t *testing.T) {
 		t.Fatalf("expected 3 merged tools (1 local + 2 upstream), got %d: %+v", len(listOut.Tools), listOut.Tools)
 	}
 
+	// Verify multi-tenant isolation: Bob sharing the same CompositeDispatcher & fedClient
+	// must establish an isolated upstream session rather than colliding with Alice's session (W2-R1).
+	bobCtx := mcp.CallContext{Principal: mcp.Principal{Subject: "bob", Scopes: []string{"mcp:tools:read"}}}
+	if _, bobErr := composite.HandleRPC(ctx, bobCtx, mcp.RPCRequest{JSONRPC: "2.0", ID: 10, Method: "tools/list"}); bobErr != nil {
+		t.Fatalf("bob multi-tenant tools/list failed: %+v", bobErr)
+	}
+
 	// Route prefixed call to upstream
 	callParams, _ := json.Marshal(map[string]any{"name": "forgekit.mesh_extrude", "arguments": map[string]any{}})
 	callRes, rpcErr := composite.HandleRPC(ctx, callCtx, mcp.RPCRequest{JSONRPC: "2.0", ID: 2, Method: "tools/call", Params: callParams})
@@ -146,6 +156,21 @@ func TestComplianceSuiteAndFederationAndListChanged(t *testing.T) {
 	resJSON, _ := json.Marshal(callRes)
 	if len(resJSON) == 0 {
 		t.Fatalf("expected non-empty upstream call result")
+	}
+
+	// Verify stale route eviction when upstream deactivates a tool (W2-R2)
+	upstream.SetTools([]mcp.Tool{{Name: "forge_inspect_document", Description: "Inspect 3D scene"}})
+	mergedAfter, rpcErr := composite.HandleRPC(ctx, callCtx, mcp.RPCRequest{JSONRPC: "2.0", ID: 11, Method: "tools/list"})
+	if rpcErr != nil {
+		t.Fatalf("composite tools/list after deactivation: %+v", rpcErr)
+	}
+	rawAfter, _ := json.Marshal(mergedAfter)
+	var afterOut struct {
+		Tools []mcp.Tool `json:"tools"`
+	}
+	_ = json.Unmarshal(rawAfter, &afterOut)
+	if len(afterOut.Tools) != 2 {
+		t.Fatalf("expected 2 merged tools after deactivation, got %d: %+v", len(afterOut.Tools), afterOut.Tools)
 	}
 
 	_ = upClient.Close(ctx)

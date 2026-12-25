@@ -8,6 +8,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,10 +30,11 @@ const (
 	// DefaultProtocolVersion advertises the latest supported Streamable HTTP version.
 	DefaultProtocolVersion = mcp.ProtocolVersion20260126
 	// DefaultMaxTools caps active tool catalog size per client (matches Core-12 64-tool ceiling).
-	DefaultMaxTools      = 64
-	defaultHTTPTimeout   = 30 * time.Second
-	maxRPCResponseBytes  = 8 << 20
-	maxSSEScannerBufSize = 2 << 20
+	DefaultMaxTools         = 64
+	defaultHTTPTimeout      = 30 * time.Second
+	maxRPCResponseBytes     = 8 << 20
+	maxSSEScannerBufSize    = 2 << 20
+	maxCachedClientSessions = 1024
 )
 
 // HTTPOptions configures a Streamable HTTP MCP client.
@@ -64,7 +67,7 @@ type HTTPClient struct {
 	seq atomic.Int64
 
 	mu           sync.RWMutex
-	sessionID    string
+	sessions     map[string]string
 	negotiated   string
 	cachedTools  []mcp.Tool
 	catalogReady bool
@@ -119,14 +122,43 @@ func NewHTTPClient(opts HTTPOptions) (*HTTPClient, error) {
 		tokenProvider:   opts.TokenProvider,
 		httpClient:      hc,
 		maxTools:        maxTools,
+		sessions:        make(map[string]string),
 	}, nil
 }
 
-// SessionID returns the active Mcp-Session-Id established by Initialize.
-func (c *HTTPClient) SessionID() string {
+func tokenSessionKey(tok string) string {
+	trimmed := strings.TrimSpace(tok)
+	if trimmed == "" {
+		return "_anon"
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	return hex.EncodeToString(sum[:16])
+}
+
+func (c *HTTPClient) sessionIDFor(tok string) string {
+	key := tokenSessionKey(tok)
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.sessionID
+	return c.sessions[key]
+}
+
+func (c *HTTPClient) setSessionIDFor(tok, sid string) {
+	key := tokenSessionKey(tok)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sid == "" {
+		delete(c.sessions, key)
+		return
+	}
+	if len(c.sessions) >= maxCachedClientSessions {
+		clear(c.sessions)
+	}
+	c.sessions[key] = sid
+}
+
+// SessionID returns the active Mcp-Session-Id established for the client's default credential.
+func (c *HTTPClient) SessionID() string {
+	return c.sessionIDFor(c.bearerToken)
 }
 
 // NegotiatedProtocolVersion returns the server-negotiated MCP protocol version.
@@ -145,6 +177,10 @@ func (c *HTTPClient) Initialize(ctx context.Context) error {
 }
 
 func (c *HTTPClient) initializeWithToken(ctx context.Context, tokenOverride string) error {
+	tok, err := c.resolveToken(ctx, tokenOverride)
+	if err != nil {
+		return err
+	}
 	params := map[string]any{
 		"protocolVersion": c.protocolVersion,
 		"capabilities":    map[string]any{},
@@ -153,7 +189,7 @@ func (c *HTTPClient) initializeWithToken(ctx context.Context, tokenOverride stri
 			"version": c.clientVersion,
 		},
 	}
-	raw, headers, rpcErr, err := c.doRPC(ctx, tokenOverride, "initialize", params, true)
+	raw, headers, rpcErr, err := c.doRPC(ctx, tok, "initialize", params, true)
 	if err != nil {
 		return err
 	}
@@ -167,10 +203,10 @@ func (c *HTTPClient) initializeWithToken(ctx context.Context, tokenOverride stri
 		slog.Debug("mcp/client initialize decode protocolVersion", "error", uErr)
 	}
 
-	c.mu.Lock()
 	if sid := strings.TrimSpace(headers.Get(mcp.HeaderSessionID)); sid != "" {
-		c.sessionID = sid
+		c.setSessionIDFor(tok, sid)
 	}
+	c.mu.Lock()
 	if res.ProtocolVersion != "" {
 		c.negotiated = res.ProtocolVersion
 	} else if pv := strings.TrimSpace(headers.Get(mcp.HeaderProtocolVersion)); pv != "" {
@@ -179,7 +215,7 @@ func (c *HTTPClient) initializeWithToken(ctx context.Context, tokenOverride stri
 	c.mu.Unlock()
 
 	// Send best-effort notifications/initialized per Streamable HTTP spec.
-	if _, _, _, nErr := c.doRPC(ctx, tokenOverride, "notifications/initialized", map[string]any{}, false); nErr != nil {
+	if _, _, _, nErr := c.doRPC(ctx, tok, "notifications/initialized", map[string]any{}, false); nErr != nil {
 		slog.Debug("mcp/client notifications/initialized ignored", "error", nErr)
 	}
 	return nil
@@ -193,12 +229,16 @@ func (c *HTTPClient) ListTools(ctx context.Context) ([]mcp.Tool, error) {
 
 // ListToolsWithToken implements mcp.UpstreamCaller.
 func (c *HTTPClient) ListToolsWithToken(ctx context.Context, bearerToken string) ([]mcp.Tool, error) {
-	if c.SessionID() == "" {
-		if err := c.initializeWithToken(ctx, bearerToken); err != nil {
+	tok, err := c.resolveToken(ctx, bearerToken)
+	if err != nil {
+		return nil, err
+	}
+	if c.sessionIDFor(tok) == "" {
+		if err := c.initializeWithToken(ctx, tok); err != nil {
 			return nil, err
 		}
 	}
-	raw, _, rpcErr, err := c.doRPC(ctx, bearerToken, "tools/list", map[string]any{}, true)
+	raw, _, rpcErr, err := c.doRPC(ctx, tok, "tools/list", map[string]any{}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -240,8 +280,12 @@ func (c *HTTPClient) CallTool(ctx context.Context, toolName string, arguments an
 
 // CallToolWithToken implements mcp.UpstreamCaller.
 func (c *HTTPClient) CallToolWithToken(ctx context.Context, bearerToken, toolName string, arguments json.RawMessage) (any, *mcp.RPCError) {
-	if c.SessionID() == "" {
-		if err := c.initializeWithToken(ctx, bearerToken); err != nil {
+	tok, err := c.resolveToken(ctx, bearerToken)
+	if err != nil {
+		return nil, &mcp.RPCError{Code: -32001, Message: err.Error()}
+	}
+	if c.sessionIDFor(tok) == "" {
+		if err := c.initializeWithToken(ctx, tok); err != nil {
 			return nil, &mcp.RPCError{Code: -32001, Message: err.Error()}
 		}
 	}
@@ -254,7 +298,7 @@ func (c *HTTPClient) CallToolWithToken(ctx context.Context, bearerToken, toolNam
 	if argObj == nil {
 		argObj = map[string]any{}
 	}
-	raw, _, rpcErr, err := c.doRPC(ctx, bearerToken, "tools/call", map[string]any{
+	raw, _, rpcErr, err := c.doRPC(ctx, tok, "tools/call", map[string]any{
 		"name":      toolName,
 		"arguments": argObj,
 	}, true)
@@ -353,9 +397,11 @@ func (c *HTTPClient) Close(ctx context.Context) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	c.mu.Lock()
-	c.sessionID = ""
-	c.mu.Unlock()
+	if tok, tErr := c.resolveToken(ctx, ""); tErr == nil {
+		c.setSessionIDFor(tok, "")
+	} else {
+		c.setSessionIDFor(c.bearerToken, "")
+	}
 	return nil
 }
 
@@ -434,12 +480,12 @@ func (c *HTTPClient) doRPC(ctx context.Context, tokenOverride, method string, pa
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set(mcp.HeaderProtocolVersion, c.NegotiatedProtocolVersion())
-	if sid := c.SessionID(); sid != "" && method != "initialize" {
-		req.Header.Set(mcp.HeaderSessionID, sid)
-	}
 	tok, err := c.resolveToken(ctx, tokenOverride)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	if sid := c.sessionIDFor(tok); sid != "" && method != "initialize" {
+		req.Header.Set(mcp.HeaderSessionID, sid)
 	}
 	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
