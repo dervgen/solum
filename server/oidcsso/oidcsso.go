@@ -1,6 +1,6 @@
 // Package oidcsso provides a shared OIDC Authorization Code + PKCE (S256)
-// client, atomic single-use state store, AES-256-GCM encrypted HttpOnly session
-// cookies, and Gin BFF routes for DervGen Go web applications.
+// client, atomic single-use state store, and AES-256-GCM encrypted HttpOnly
+// session cookies for Go web applications.
 package oidcsso
 
 import (
