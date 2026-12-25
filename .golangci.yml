@@ -1,0 +1,112 @@
+version: "2"
+
+run:
+  tests: true
+  timeout: 5m
+
+formatters:
+  enable:
+    - gofmt
+    - gofumpt
+    - goimports
+  settings:
+    gofmt:
+      simplify: true
+
+linters:
+  enable:
+    - bodyclose
+    - copyloopvar
+    - depguard
+    - errcheck
+    - errorlint
+    - goconst
+    - gocritic
+    - gosec
+    - govet
+    - ineffassign
+    - misspell
+    - nilerr
+    - revive
+    - sqlclosecheck
+    - staticcheck
+    - unconvert
+    - unparam
+    - unused
+  settings:
+    depguard:
+      rules:
+        main:
+          deny:
+            - pkg: "go.uber.org/automaxprocs"
+              desc: "Go 1.26+ natively supports cgroup GOMAXPROCS; use solum/core/runtimeguard"
+            - pkg: "github.com/lib/pq"
+              desc: "archived; use github.com/jackc/pgx/v5"
+            - pkg: "github.com/spf13/viper"
+              desc: "use solum/server/config"
+            - pkg: "go.uber.org/zap"
+              desc: "use log/slog (solum/server/log)"
+            - pkg: "gorm.io/gorm"
+              desc: "forbidden in solum; use pgx/v5 + solum/server/postgres"
+            - pkg: "github.com/sourcegraph/conc"
+              desc: "forbidden in solum"
+    govet:
+      enable-all: true
+      disable:
+        - shadow
+        - fieldalignment
+    errcheck:
+      check-type-assertions: true
+      check-blank: true
+      exclude-functions:
+        - (io.Closer).Close
+        - (io/fs.File).Close
+        - (io.ReadCloser).Close
+        - (*os.File).Close
+        - (*os.Root).Close
+        - os.Remove
+        - os.RemoveAll
+        - os.Unsetenv
+        - io.Copy
+        - (net/http.ResponseWriter).Write
+        - (github.com/jackc/pgx/v5.Tx).Rollback
+        - (github.com/dervgen/solum/core/vfs.FS).Close
+        - (*github.com/pion/webrtc/v4.PeerConnection).Close
+        - (*github.com/pion/webrtc/v4.DataChannel).Close
+        - (*github.com/redis/go-redis/v9.Client).Close
+    goconst:
+      min-len: 3
+      min-occurrences: 3
+    misspell:
+      locale: US
+      ignore-rules:
+        - foundary
+    gosec:
+      excludes:
+        - G104 # coordinated with errcheck
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - style
+        - performance
+      disabled-checks:
+        - commentedOutCode
+        - ifElseChain
+        - unnamedResult
+        - hugeParam
+  exclusions:
+    paths:
+      - vendor
+      - third_party
+      - testdata
+    rules:
+      - path: _test\.go
+        linters:
+          - goconst
+          - gosec
+          - govet
+          - errcheck
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
