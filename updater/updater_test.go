@@ -28,86 +28,8 @@ func TestSignedManifestVerifyAndAtomicSelfUpdate(t *testing.T) {
 	sum := sha256.Sum256(binPayload)
 	sumHex := hex.EncodeToString(sum[:])
 
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/manifest.json":
-			m := UpdateManifest{
-				SchemaVersion: 2,
-				Track:         "stable",
-				Seq:           10,
-				Version:       "v2.0.0",
-				ReleasedAt:    time.Now().UTC().Add(-time.Minute),
-				ExpiresAt:     time.Now().UTC().Add(24 * time.Hour),
-				Artifacts: []UpdateArtifact{{
-					OS:     runtime.GOOS,
-					Arch:   runtime.GOARCH,
-					URL:    srv.URL + "/agent.bin",
-					SHA256: sumHex,
-					Size:   int64(len(binPayload)),
-				}},
-			}
-			raw, _ := json.Marshal(m)
-			_, _ = w.Write(raw)
-		case "/manifest.json.sig":
-			m := UpdateManifest{
-				SchemaVersion: 2,
-				Track:         "stable",
-				Seq:           10,
-				Version:       "v2.0.0",
-				ReleasedAt:    time.Now().UTC().Add(-time.Minute),
-				ExpiresAt:     time.Now().UTC().Add(24 * time.Hour),
-				Artifacts: []UpdateArtifact{{
-					OS:     runtime.GOOS,
-					Arch:   runtime.GOARCH,
-					URL:    srv.URL + "/agent.bin",
-					SHA256: sumHex,
-					Size:   int64(len(binPayload)),
-				}},
-			}
-			raw, _ := json.Marshal(m)
-			sig := ed25519.Sign(priv, raw)
-			_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString(sig)))
-		case "/agent.bin":
-			_, _ = w.Write(binPayload)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	// Build a deterministic manifest + signature served identically across requests.
-	manifest := UpdateManifest{
-		SchemaVersion: 2,
-		Track:         "stable",
-		Seq:           10,
-		Version:       "v2.0.0",
-		ReleasedAt:    time.Now().UTC().Truncate(time.Second),
-		ExpiresAt:     time.Now().UTC().Add(24 * time.Hour).Truncate(time.Second),
-		Artifacts: []UpdateArtifact{{
-			OS:     runtime.GOOS,
-			Arch:   runtime.GOARCH,
-			URL:    srv.URL + "/agent.bin",
-			SHA256: sumHex,
-			Size:   int64(len(binPayload)),
-		}},
-	}
-	manifestBytes, err := json.Marshal(manifest)
-	if err != nil {
-		t.Fatalf("marshal manifest: %v", err)
-	}
-	sigBytes := ed25519.Sign(priv, manifestBytes)
-	sigB64 := base64.StdEncoding.EncodeToString(sigBytes)
-
-	// Verify manifest directly (anti-rollback MinSeq check)
-	if _, err := VerifyManifestWithPolicy(manifestBytes, []byte(sigB64), []ed25519.PublicKey{pub}, "stable", time.Now().UTC(), ManifestVerifyPolicy{Unattended: true, MinSeq: 5}); err != nil {
-		t.Fatalf("VerifyManifestWithPolicy expected ok: %v", err)
-	}
-	if _, err := VerifyManifestWithPolicy(manifestBytes, []byte(sigB64), []ed25519.PublicKey{pub}, "stable", time.Now().UTC(), ManifestVerifyPolicy{Unattended: true, MinSeq: 11}); err == nil {
-		t.Fatalf("expected rollback rejection when Seq < MinSeq")
-	}
-
-	// Deterministic HTTP server serving exact signed bytes
+	var manifestBytes []byte
+	var sigB64 string
 	detSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/manifest.json":
@@ -122,10 +44,34 @@ func TestSignedManifestVerifyAndAtomicSelfUpdate(t *testing.T) {
 	}))
 	defer detSrv.Close()
 
-	// Re-sign manifest pointing to detSrv
-	manifest.Artifacts[0].URL = detSrv.URL + "/agent.bin"
-	manifestBytes, _ = json.Marshal(manifest)
+	manifest := UpdateManifest{
+		SchemaVersion: 2,
+		Track:         "stable",
+		Seq:           10,
+		Version:       "v2.0.0",
+		ReleasedAt:    time.Now().UTC().Truncate(time.Second),
+		ExpiresAt:     time.Now().UTC().Add(24 * time.Hour).Truncate(time.Second),
+		Artifacts: []UpdateArtifact{{
+			OS:     runtime.GOOS,
+			Arch:   runtime.GOARCH,
+			URL:    detSrv.URL + "/agent.bin",
+			SHA256: sumHex,
+			Size:   int64(len(binPayload)),
+		}},
+	}
+	manifestBytes, err = json.Marshal(manifest)
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
 	sigB64 = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, manifestBytes))
+
+	// Verify manifest directly (anti-rollback MinSeq check)
+	if _, err := VerifyManifestWithPolicy(manifestBytes, []byte(sigB64), []ed25519.PublicKey{pub}, "stable", time.Now().UTC(), ManifestVerifyPolicy{Unattended: true, MinSeq: 5}); err != nil {
+		t.Fatalf("VerifyManifestWithPolicy expected ok: %v", err)
+	}
+	if _, err := VerifyManifestWithPolicy(manifestBytes, []byte(sigB64), []ed25519.PublicKey{pub}, "stable", time.Now().UTC(), ManifestVerifyPolicy{Unattended: true, MinSeq: 11}); err == nil {
+		t.Fatalf("expected rollback rejection when Seq < MinSeq")
+	}
 
 	tmpDir := t.TempDir()
 	targetBin := filepath.Join(tmpDir, "solum-agent")
