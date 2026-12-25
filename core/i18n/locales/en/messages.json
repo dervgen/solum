@@ -1,0 +1,11 @@
+{
+    "CB_BAD_REQUEST": "Bad request",
+    "CB_UNAUTHORIZED": "Authentication required",
+    "CB_FORBIDDEN": "Access denied",
+    "CB_NOT_FOUND": "Resource not found",
+    "CB_CONFLICT": "Resource conflict",
+    "CB_INTERNAL_ERROR": "Internal server error",
+    "CB_RATE_LIMIT_EXCEEDED": "Too many requests, please try again later",
+    "CB_VALIDATION_FAILED": "Request validation failed",
+    "CB_FEATURE_DISABLED": "This feature is currently disabled"
+}

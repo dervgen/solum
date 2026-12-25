@@ -1,0 +1,66 @@
+package spa
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+func TestSPAHandlerFeatures(t *testing.T) {
+	fsys := fstest.MapFS{
+		"dist/index.html":       {Data: []byte(`<html><head><base href="/__BASE__/"></head></html>`)},
+		"dist/assets/app.js":    {Data: []byte(`console.log("ok")`)},
+		"dist/.secret/leak.txt": {Data: []byte(`nope`)},
+	}
+
+	h, err := NewHandler(fsys, Options{
+		DistSubdir:            "dist",
+		BasePath:              "/console",
+		BasePathSentinel:      "/__BASE__/",
+		ContentSecurityPolicy: "default-src 'self'",
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	if !h.HasValidDist() {
+		t.Fatalf("expected HasValidDist() == true")
+	}
+
+	// SPA route with dotted username falls back to rewritten index.html
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/console/users/alice.smith", http.NoBody))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `href="/console/"`) {
+		t.Fatalf("unexpected SPA response: code=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Content-Security-Policy") != "default-src 'self'" {
+		t.Fatalf("missing CSP header")
+	}
+
+	// ETag 304 on index
+	etag := rec.Header().Get("ETag")
+	req304 := httptest.NewRequest(http.MethodGet, "/console/", http.NoBody)
+	req304.Header.Set("If-None-Match", etag)
+	rec304 := httptest.NewRecorder()
+	h.ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304, got %d", rec304.Code)
+	}
+
+	// Static asset served with immutable cache
+	recJS := httptest.NewRecorder()
+	h.ServeHTTP(recJS, httptest.NewRequest(http.MethodGet, "/console/assets/app.js", http.NoBody))
+	if recJS.Code != http.StatusOK || !strings.Contains(recJS.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("unexpected static response: code=%d cc=%q", recJS.Code, recJS.Header().Get("Cache-Control"))
+	}
+
+	// Missing static asset & dot segment & API path must 404 JSON
+	for _, p := range []string{"/console/assets/missing.js", "/console/.secret/leak.txt", "/console/api/v1/x"} {
+		rec404 := httptest.NewRecorder()
+		h.ServeHTTP(rec404, httptest.NewRequest(http.MethodGet, p, http.NoBody))
+		if rec404.Code != http.StatusNotFound {
+			t.Fatalf("%s: expected 404, got %d", p, rec404.Code)
+		}
+	}
+}
