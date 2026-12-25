@@ -187,9 +187,7 @@ func (cd *CompositeDispatcher) handleToolsList(ctx context.Context, call CallCon
 	}
 
 	cd.mu.Lock()
-	for k, v := range newRoutes {
-		cd.toolRoutes[k] = v
-	}
+	cd.toolRoutes = newRoutes
 	cd.mu.Unlock()
 
 	if cd.maxTools > 0 && len(merged) > cd.maxTools {
