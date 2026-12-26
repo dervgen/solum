@@ -186,8 +186,8 @@ func TestJWKSCache_ConcurrentRefreshAndVerificationRace(t *testing.T) {
 
 	auth := NewAuthenticator(Config{
 		JWKS:     cache,
-		Issuer:   "https://passport.dervgen.com",
-		Audience: "dervgen-service",
+		Issuer:   "https://idp.example.com",
+		Audience: "example-service",
 	})
 	defer auth.Close()
 
@@ -196,9 +196,9 @@ func TestJWKSCache_ConcurrentRefreshAndVerificationRace(t *testing.T) {
 		Subject: "user-race",
 		Type:    PrincipalTypeUser,
 		RegisteredClaims: jwt.RegisteredClaims{
-			Issuer:    "https://passport.dervgen.com",
+			Issuer:    "https://idp.example.com",
 			Subject:   "user-race",
-			Audience:  jwt.ClaimStrings{"dervgen-service"},
+			Audience:  jwt.ClaimStrings{"example-service"},
 			ExpiresAt: jwt.NewNumericDate(now.Add(time.Hour)),
 			IssuedAt:  jwt.NewNumericDate(now),
 		},

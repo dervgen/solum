@@ -64,11 +64,11 @@ func BenchmarkAuthenticator_VerifyToken_HMAC(b *testing.B) {
 		Subject: "user-1",
 		Type:    authmw.PrincipalTypeUser,
 		Role:    "operator",
-		Scopes:  []string{"services.foundry"},
+		Scopes:  []string{"services.compute"},
 		RegisteredClaims: jwt.RegisteredClaims{
-			Issuer:    "https://passport.dervgen.com",
+			Issuer:    "https://idp.example.com",
 			Subject:   "user-1",
-			Audience:  jwt.ClaimStrings{"foundary"},
+			Audience:  jwt.ClaimStrings{"compute-svc"},
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 		},
 	})
@@ -78,8 +78,8 @@ func BenchmarkAuthenticator_VerifyToken_HMAC(b *testing.B) {
 	}
 	auth := authmw.NewAuthenticator(authmw.Config{
 		JWTSecret: secret,
-		Issuer:    "https://passport.dervgen.com",
-		Audience:  "foundary",
+		Issuer:    "https://idp.example.com",
+		Audience:  "compute-svc",
 	})
 	defer auth.Close()
 

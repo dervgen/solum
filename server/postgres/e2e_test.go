@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const defaultE2EDSN = "postgres://postgres:postgres@localhost:5432/cloudbase_test?sslmode=disable"
+const defaultE2EDSN = "postgres://postgres:postgres@localhost:5432/solum_test?sslmode=disable"
 
 func getE2EDSN() string {
 	if dsn := os.Getenv("TEST_POSTGRES_DSN"); dsn != "" {
