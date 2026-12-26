@@ -25,7 +25,7 @@ func TestValidateExternalURL(t *testing.T) {
 		"http://10.0.0.1/internal",
 		"http://172.16.0.1/internal",
 		"http://192.168.1.1/router",
-		"http://100.64.0.6:9092/mesh",
+		"http://100.64.0.10:8080/mesh",
 		"http://169.254.169.254/latest/meta-data/",
 		"http://[fe80::1]/link-local",
 		"http://[fc00::1]/ula",
@@ -200,7 +200,7 @@ func TestSSRF_ReservedCIDRsTrailingDotsZonesAndAllowPrivateMetadata(t *testing.T
 		"http://[::1]:8080/health",
 		"http://localhost./health",
 		"http://10.0.0.5:8080/internal",
-		"http://100.64.0.6:9092/mesh",
+		"http://100.64.0.10:8080/mesh",
 		"http://[fd12:3456::1]:8080/ula",
 	}
 	for _, raw := range allowedPrivate {

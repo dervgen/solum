@@ -175,7 +175,9 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	defer func() {
 		if poisoned {
 			closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_ = conn.Conn().Close(closeCtx)
+			if closeErr := conn.Conn().Close(closeCtx); closeErr != nil {
+				slog.WarnContext(closeCtx, "migrate: close poisoned connection failed", slog.Any("error", closeErr))
+			}
 			cancel()
 		}
 		conn.Release()
