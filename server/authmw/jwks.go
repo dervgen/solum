@@ -233,25 +233,33 @@ func (c *JWKSCache) refreshLocked(ctx context.Context) error {
 		return fmt.Errorf("jwks decode: %w", err)
 	}
 
+	const minJWKSRSABits = 2048
 	parsed := make(map[string]*rsa.PublicKey, len(doc.Keys))
 	for _, k := range doc.Keys {
 		if k.Kty != "RSA" || k.Kid == "" || (k.Use != "" && k.Use != "sig") {
+			continue
+		}
+		if k.Alg != "" && k.Alg != "RS256" {
 			continue
 		}
 		nBytes, err := base64.RawURLEncoding.DecodeString(k.N)
 		if err != nil || len(nBytes) == 0 {
 			continue
 		}
+		n := new(big.Int).SetBytes(nBytes)
+		if n.Sign() <= 0 || n.BitLen() < minJWKSRSABits {
+			continue
+		}
 		eBytes, err := base64.RawURLEncoding.DecodeString(k.E)
-		if err != nil || len(eBytes) == 0 {
+		if err != nil || len(eBytes) == 0 || len(eBytes) > 8 {
 			continue
 		}
 		expVal := new(big.Int).SetBytes(eBytes).Int64()
-		if expVal <= 1 || expVal > 1<<31-1 {
+		if expVal < 3 || expVal > 1<<31-1 {
 			continue
 		}
 		parsed[k.Kid] = &rsa.PublicKey{
-			N: new(big.Int).SetBytes(nBytes),
+			N: n,
 			E: int(expVal),
 		}
 	}

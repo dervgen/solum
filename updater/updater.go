@@ -60,17 +60,17 @@ type UpdateArtifact struct {
 // Schema v2 adds monotonic seq, staged rollout_percent, min_from_version, urgency, and notes_url
 // while remaining backward-compatible with v1 manifests.
 type UpdateManifest struct {
-	SchemaVersion  int              `json:"schema_version,omitempty"`
-	Track          string           `json:"track"` // trackStable | trackCanary
-	Seq            uint64           `json:"seq,omitempty"`
-	Version        string           `json:"version"`
-	MinFromVersion string           `json:"min_from_version,omitempty"`
+	RolloutPercent *int             `json:"rollout_percent,omitempty"`
 	ReleasedAt     time.Time        `json:"released_at"`
 	ExpiresAt      time.Time        `json:"expires_at,omitzero"`
-	RolloutPercent *int             `json:"rollout_percent,omitempty"`
+	Track          string           `json:"track"` // trackStable | trackCanary
+	Version        string           `json:"version"`
+	MinFromVersion string           `json:"min_from_version,omitempty"`
 	Urgency        string           `json:"urgency,omitempty"` // "" | urgencyNormal | urgencySecurity
 	NotesURL       string           `json:"notes_url,omitempty"`
 	Artifacts      []UpdateArtifact `json:"artifacts"`
+	SchemaVersion  int              `json:"schema_version,omitempty"`
+	Seq            uint64           `json:"seq,omitempty"`
 }
 
 // ManifestVerifyPolicy configures additional anti-rollback and freshness checks for manifest verification.
@@ -81,12 +81,15 @@ type ManifestVerifyPolicy struct {
 
 // UpdateOptions configures signature verification, download, and atomic binary replacement.
 type UpdateOptions struct {
+	Now               func() time.Time
+	HTTPClient        *http.Client
+	SelfCheck         func(ctx context.Context, binaryPath, expectedVersion string) error
+	DiskFreeFn        func(path string) (uint64, error)
 	Track             string
 	CurrentVersion    string
 	Commit            string
 	ManifestURL       string
 	SignatureURL      string // defaults to ManifestURL + ".sig"
-	TrustedPubKeys    []ed25519.PublicKey
 	TargetPath        string
 	TargetOS          string
 	TargetArch        string
@@ -94,6 +97,11 @@ type UpdateOptions struct {
 	StateDir          string // optional: acquires update.lock and checks/updates persistent state
 	InstallID         string // optional: deterministic cohort ID for staged rollout_percent
 	AutoUpdateMode    string // modeApply (default) | modeNotify | modeOff
+	IfNoneMatch       string
+	MaintenanceWindow string
+	TrustedPubKeys    []ed25519.PublicKey
+	FailedVersions    []string
+	MinSeq            uint64
 	CheckOnly         bool
 	StageOnly         bool // download, verify, and self-check into StagedPath without swapping TargetPath
 	KeepBackup        bool // preserve "<target>.old" after swap for post-restart health verification
@@ -101,15 +109,7 @@ type UpdateOptions struct {
 	AllowPrerelease   bool
 	AllowLoopbackHTTP bool
 	UseBackupSwap     bool // defaults to runtime.GOOS == osWindows
-	IfNoneMatch       string
-	MinSeq            uint64
-	FailedVersions    []string
-	MaintenanceWindow string
 	IgnoreWindow      bool
-	Now               func() time.Time
-	HTTPClient        *http.Client
-	SelfCheck         func(ctx context.Context, binaryPath, expectedVersion string) error
-	DiskFreeFn        func(path string) (uint64, error)
 }
 
 // UpdateResult reports the outcome of a manifest verification, staging, or self-update run.
@@ -117,29 +117,29 @@ type UpdateResult struct {
 	Track           string `json:"track"`
 	CurrentVersion  string `json:"current_version"`
 	LatestVersion   string `json:"latest_version"`
-	ManifestSeq     uint64 `json:"manifest_seq,omitempty"`
 	ManifestETag    string `json:"manifest_etag,omitempty"`
-	NotModified     bool   `json:"not_modified,omitempty"`
-	UpdateAvailable bool   `json:"update_available"`
-	Staged          bool   `json:"staged,omitempty"`
 	StagedPath      string `json:"staged_path,omitempty"`
 	BackupPath      string `json:"backup_path,omitempty"`
-	Applied         bool   `json:"applied"`
 	Mode            string `json:"mode"`
 	Status          string `json:"status,omitempty"`
 	Urgency         string `json:"urgency,omitempty"`
 	NotesURL        string `json:"notes_url,omitempty"`
 	ArtifactURL     string `json:"artifact_url,omitempty"`
 	Message         string `json:"message,omitempty"`
+	ManifestSeq     uint64 `json:"manifest_seq,omitempty"`
+	NotModified     bool   `json:"not_modified,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
+	Staged          bool   `json:"staged,omitempty"`
+	Applied         bool   `json:"applied"`
 }
 
 // UpdateEnvironment describes whether the current binary is eligible for unattended auto-update.
 type UpdateEnvironment struct {
 	TargetPath        string
+	Reason            string
 	IsDevBuild        bool
 	ManagedExternally bool
 	ReadOnlyDir       bool
-	Reason            string
 }
 
 // ResolveDefaultManifestURL formats DefaultUpdateManifestURL (or override) for track.

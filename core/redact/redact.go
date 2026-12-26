@@ -116,10 +116,10 @@ type secretGroup struct {
 
 // Redactor scrubs credentials, tokens, passphrases, and PEM private keys from logs and telemetry payloads.
 type Redactor struct {
-	mu       sync.RWMutex
 	pinned   []string
 	groups   []secretGroup
 	literals []string
+	mu       sync.RWMutex
 }
 
 // NewRedactor constructs a Redactor preloaded with any pinned startup secret literals.

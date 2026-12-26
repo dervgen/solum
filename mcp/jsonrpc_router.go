@@ -236,7 +236,7 @@ func (h *Handler) handleInitialize(w http.ResponseWriter, r *http.Request, princ
 	w.Header().Set(HeaderProtocolVersion, proto)
 	const fieldListChanged = "listChanged"
 	caps := map[string]any{
-		"tools":     map[string]any{fieldListChanged: true},
+		"tools":     map[string]any{fieldListChanged: h.enableSSEStream},
 		"resources": map[string]any{"subscribe": false, fieldListChanged: false},
 		"prompts":   map[string]any{fieldListChanged: false},
 	}

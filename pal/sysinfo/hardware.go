@@ -19,23 +19,23 @@ const (
 
 // HardwareSummary describes non-sensitive host CPU, RAM, and GPU characteristics.
 type HardwareSummary struct {
-	CPUCores  int    `json:"cpu_cores"`
-	MemoryGB  int    `json:"memory_gb"`
-	GPU       bool   `json:"gpu"`
 	GPUVendor string `json:"gpu_vendor,omitempty"`
 	GPUModel  string `json:"gpu_model,omitempty"`
+	CPUCores  int    `json:"cpu_cores"`
+	MemoryGB  int    `json:"memory_gb"`
 	VRAMMB    int    `json:"vram_mb,omitempty"`
+	GPU       bool   `json:"gpu"`
 }
 
 // HardwareCache caches best-effort host hardware probe results with low-frequency refresh
 // so periodic heartbeats never block on subprocess probes.
 type HardwareCache struct {
-	mu        sync.Mutex
 	cached    *HardwareSummary
-	fetchedAt time.Time
-	ttl       time.Duration
 	now       func() time.Time
 	probeFn   func(context.Context) *HardwareSummary
+	fetchedAt time.Time
+	ttl       time.Duration
+	mu        sync.Mutex
 }
 
 // NewHardwareCache returns a HardwareCache with a 5-minute default refresh interval.

@@ -11,11 +11,11 @@ import (
 // Fake is a deterministic, concurrency-safe Clock for testing timeouts, watchdogs,
 // backoff loops, and expiry logic without sleeping in real time.
 type Fake struct {
-	mu       sync.Mutex
-	now      time.Time
 	timers   map[*fakeTimer]struct{}
 	tickers  map[*fakeTicker]struct{}
 	notifyCh chan struct{}
+	now      time.Time
+	mu       sync.Mutex
 }
 
 // NewFake creates a Fake clock starting at start (defaults to 2026-01-01T00:00:00Z if zero).
@@ -244,8 +244,8 @@ func (tm *fakeTimer) Reset(d time.Duration) bool {
 type fakeTicker struct {
 	clock  *Fake
 	ch     chan time.Time
-	period time.Duration
 	next   time.Time
+	period time.Duration
 	active bool
 }
 

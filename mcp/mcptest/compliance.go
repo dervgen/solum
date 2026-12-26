@@ -26,8 +26,8 @@ type ComplianceOptions struct {
 	BearerToken      string
 	OtherTenantToken string
 	ProtocolVersion  string
-	RequireAuth      bool
 	ExpectToolName   string
+	RequireAuth      bool
 }
 
 // RunComplianceSuite verifies core MCP Streamable HTTP contract invariants against endpointURL:
@@ -191,10 +191,9 @@ func postRPC(t *testing.T, hc *http.Client, endpointURL, bearer, sid, proto stri
 type MockServer struct {
 	Server  *httptest.Server
 	Handler *mcp.Handler
-
-	mu    sync.RWMutex
-	tools []mcp.Tool
-	calls map[string]func(args json.RawMessage) (any, *mcp.RPCError)
+	calls   map[string]func(args json.RawMessage) (any, *mcp.RPCError)
+	tools   []mcp.Tool
+	mu      sync.RWMutex
 }
 
 // NewMockServer launches an httptest.Server backed by mcp.Handler with SSE enabled.

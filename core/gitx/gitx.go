@@ -200,10 +200,10 @@ func validateGitConfigFlags(flagArgs []string, stopAtDoubleDash bool) error {
 // CappedBuffer retains at most Limit bytes (when Limit > 0), discarding excess bytes
 // and optionally invoking OnOverflow once when truncation begins.
 type CappedBuffer struct {
+	OnOverflow func()
 	buf        bytes.Buffer
 	Limit      int
 	overflowed bool
-	OnOverflow func()
 }
 
 // Write implements io.Writer, silently dropping bytes past Limit while marking Overflowed.
@@ -241,15 +241,15 @@ func (c *CappedBuffer) Overflowed() bool { return c.overflowed }
 
 // Options configures a single hardened git subprocess execution.
 type Options struct {
+	Stdin                  io.Reader
 	Dir                    string
 	ExtraEnv               []string
 	ConfigArgs             []string
-	AllowLocalFileProtocol bool
-	Stdin                  io.Reader
 	StdoutLimit            int
 	StderrLimit            int
-	CancelOnOverflow       bool
 	WaitDelay              time.Duration
+	AllowLocalFileProtocol bool
+	CancelOnOverflow       bool
 }
 
 // Result holds captured stdout/stderr and truncation metadata from Run.

@@ -3,12 +3,16 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 func TestSessionStoreAndJobStoreAndHandler(t *testing.T) {
@@ -82,5 +86,125 @@ func TestSessionStoreAndJobStoreAndHandler(t *testing.T) {
 	devH.ServeMCP(recInit, httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(initBody)))
 	if recInit.Code != http.StatusOK || recInit.Header().Get(HeaderSessionID) == "" {
 		t.Fatalf("dev initialize failed: code=%d sid=%q", recInit.Code, recInit.Header().Get(HeaderSessionID))
+	}
+}
+
+type stubUpstreamCaller struct {
+	toolsByToken map[string][]Tool
+	calls        []string
+}
+
+func (s *stubUpstreamCaller) ListToolsWithToken(_ context.Context, bearerToken string) ([]Tool, error) {
+	return s.toolsByToken[bearerToken], nil
+}
+
+func (s *stubUpstreamCaller) CallToolWithToken(_ context.Context, bearerToken, toolName string, _ json.RawMessage) (any, *RPCError) {
+	s.calls = append(s.calls, bearerToken+":"+toolName)
+	return map[string]any{"caller": bearerToken, "tool": toolName}, nil
+}
+
+func TestNEG34002_SecurityMCPConformanceAndTenantRouteIsolation(t *testing.T) {
+	// 1. HS256 MUST fail closed whenever RSAPublicKey or JWKS is configured.
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate rsa key: %v", err)
+	}
+	hmacSecret := []byte("shared-hmac-secret-for-test-only-32bytes")
+	validator := NewJWTValidator(JWTValidatorConfig{
+		RSAPublicKey: &rsaKey.PublicKey,
+		HMACSecret:   hmacSecret,
+	})
+	hsTok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
+		Subject:   "alice",
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+	}).SignedString(hmacSecret)
+	if err != nil {
+		t.Fatalf("sign hs256: %v", err)
+	}
+	if _, err := validator.ValidateToken(context.Background(), hsTok); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected HS256 rejected when RSA/JWKS configured, got %v", err)
+	}
+	rsTok, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.RegisteredClaims{
+		Subject:   "alice",
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+	}).SignedString(rsaKey)
+	if err != nil {
+		t.Fatalf("sign rs256: %v", err)
+	}
+	if p, err := validator.ValidateToken(context.Background(), rsTok); err != nil || p.Subject != "alice" {
+		t.Fatalf("expected valid RS256 token to pass, got p=%+v err=%v", p, err)
+	}
+
+	// 2. initialize advertises listChanged=false when EnableSSEStream=false, and GET /mcp requires Mcp-Session-Id.
+	hNoSSE := NewHandler(Config{ServerName: "no-sse", EnableSSEStream: false})
+	initBody, _ := json.Marshal(RPCRequest{JSONRPC: "2.0", ID: 1, Method: "initialize"})
+	recNoSSE := httptest.NewRecorder()
+	hNoSSE.ServeMCP(recNoSSE, httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(initBody)))
+	var initResp struct {
+		Result struct {
+			Capabilities struct {
+				Tools struct {
+					ListChanged bool `json:"listChanged"`
+				} `json:"tools"`
+			} `json:"capabilities"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(recNoSSE.Body.Bytes(), &initResp); err != nil {
+		t.Fatalf("decode init response: %v", err)
+	}
+	if initResp.Result.Capabilities.Tools.ListChanged {
+		t.Fatalf("expected listChanged=false when EnableSSEStream=false")
+	}
+
+	hSSE := NewHandler(Config{ServerName: "with-sse", EnableSSEStream: true})
+	recMissingSID := httptest.NewRecorder()
+	hSSE.ServeMCP(recMissingSID, httptest.NewRequest(http.MethodGet, "/mcp", http.NoBody))
+	if recMissingSID.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when GET /mcp omits Mcp-Session-Id, got %d body=%s", recMissingSID.Code, recMissingSID.Body.String())
+	}
+
+	// 3. CompositeDispatcher isolates toolRoutes per tenant so tenant B never overwrites tenant A.
+	upA := &stubUpstreamCaller{
+		toolsByToken: map[string][]Tool{
+			"tok-alice": {{Name: "shared_tool"}},
+			"tok-bob":   {},
+		},
+	}
+	upB := &stubUpstreamCaller{
+		toolsByToken: map[string][]Tool{
+			"tok-alice": {},
+			"tok-bob":   {{Name: "shared_tool"}},
+		},
+	}
+	exchanger := func(_ context.Context, _ string, p Principal) (string, error) {
+		return "tok-" + p.Subject, nil
+	}
+	cd := NewCompositeDispatcher(CompositeConfig{
+		Upstreams: []UpstreamBackend{
+			{Name: "up-a", Caller: upA, TokenExchanger: exchanger},
+			{Name: "up-b", Caller: upB, TokenExchanger: exchanger},
+		},
+	})
+	ctx := context.Background()
+	aliceCtx := CallContext{Principal: Principal{Subject: "alice"}}
+	bobCtx := CallContext{Principal: Principal{Subject: "bob"}}
+	if _, rpcErr := cd.HandleRPC(ctx, aliceCtx, RPCRequest{Method: "tools/list"}); rpcErr != nil {
+		t.Fatalf("alice tools/list: %+v", rpcErr)
+	}
+	if _, rpcErr := cd.HandleRPC(ctx, bobCtx, RPCRequest{Method: "tools/list"}); rpcErr != nil {
+		t.Fatalf("bob tools/list: %+v", rpcErr)
+	}
+	callReq := RPCRequest{Method: "tools/call", Params: json.RawMessage(`{"name":"shared_tool","arguments":{}}`)}
+	if _, rpcErr := cd.HandleRPC(ctx, aliceCtx, callReq); rpcErr != nil {
+		t.Fatalf("alice tools/call: %+v", rpcErr)
+	}
+	if _, rpcErr := cd.HandleRPC(ctx, bobCtx, callReq); rpcErr != nil {
+		t.Fatalf("bob tools/call: %+v", rpcErr)
+	}
+	if len(upA.calls) != 1 || upA.calls[0] != "tok-alice:shared_tool" {
+		t.Fatalf("expected alice routed to upA, got upA.calls=%v upB.calls=%v", upA.calls, upB.calls)
+	}
+	if len(upB.calls) != 1 || upB.calls[0] != "tok-bob:shared_tool" {
+		t.Fatalf("expected bob routed to upB, got upA.calls=%v upB.calls=%v", upA.calls, upB.calls)
 	}
 }

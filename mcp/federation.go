@@ -22,55 +22,65 @@ type UpstreamCaller interface {
 
 // UpstreamBackend registers one federated Remote MCP server under CompositeDispatcher.
 type UpstreamBackend struct {
+	// Caller executes tools/list and tools/call against the upstream MCP server.
+	Caller UpstreamCaller
+	// TokenExchanger optionally obtains an audience-scoped Bearer token for this upstream.
+	TokenExchanger TokenExchanger
 	// Name is a stable unique identifier (e.g. "forgekit", "asset-vault").
 	Name string
 	// ToolPrefix namespaces upstream tool names (e.g. "forgekit." -> "forgekit.forge_inspect_document").
 	// When empty, upstream tool names are exposed verbatim if they do not collide with local tools.
 	ToolPrefix string
-	// Caller executes tools/list and tools/call against the upstream MCP server.
-	Caller UpstreamCaller
-	// TokenExchanger optionally obtains an audience-scoped Bearer token for this upstream.
-	TokenExchanger TokenExchanger
 	// MaxTools caps how many tools this upstream may contribute (0 = unlimited).
 	MaxTools int
 }
 
+const maxTenantRouteEntries = 1024
+
 // CompositeDispatcher unifies a local Dispatcher (e.g. local agent tunnels) with
 // zero or more federated upstream Remote MCP servers behind a single MCP endpoint.
 type CompositeDispatcher struct {
-	local      Dispatcher
-	maxTools   int
-	onChanged  func(tenantSub string)
-	mu         sync.RWMutex
-	upstreams  []UpstreamBackend
-	toolRoutes map[string]upstreamRoute
+	local        Dispatcher
+	onChanged    func(tenantSub string)
+	tenantRoutes map[string]map[string]upstreamRoute
+	upstreams    []UpstreamBackend
+	maxTools     int
+	mu           sync.RWMutex
 }
 
 type upstreamRoute struct {
-	backend      UpstreamBackend
 	upstreamName string
+	backend      UpstreamBackend
 }
 
 // CompositeConfig configures a CompositeDispatcher.
 type CompositeConfig struct {
-	Local     Dispatcher
-	Upstreams []UpstreamBackend
-	// MaxTools enforces an optional global ceiling on merged tools/list results (0 = unlimited).
-	MaxTools int
+	Local Dispatcher
 	// OnToolsListChanged is invoked whenever upstream registration or NotifyUpstreamChanged runs.
 	OnToolsListChanged func(tenantSub string)
+	Upstreams          []UpstreamBackend
+	// MaxTools enforces an optional global ceiling on merged tools/list results (0 = unlimited).
+	MaxTools int
 }
 
 // NewCompositeDispatcher constructs a federated CompositeDispatcher.
 func NewCompositeDispatcher(cfg CompositeConfig) *CompositeDispatcher {
 	cd := &CompositeDispatcher{
-		local:      cfg.Local,
-		maxTools:   cfg.MaxTools,
-		onChanged:  cfg.OnToolsListChanged,
-		upstreams:  slices.Clone(cfg.Upstreams),
-		toolRoutes: make(map[string]upstreamRoute),
+		local:        cfg.Local,
+		maxTools:     cfg.MaxTools,
+		onChanged:    cfg.OnToolsListChanged,
+		upstreams:    slices.Clone(cfg.Upstreams),
+		tenantRoutes: make(map[string]map[string]upstreamRoute),
 	}
 	return cd
+}
+
+func tenantRouteKey(sub string) string {
+	trimmed := strings.TrimSpace(sub)
+	if trimmed == "" {
+		return "_anon"
+	}
+	return trimmed
 }
 
 // RegisterUpstream dynamically adds or replaces an upstream federated backend and
@@ -88,6 +98,7 @@ func (cd *CompositeDispatcher) RegisterUpstream(backend UpstreamBackend) {
 	if !replaced {
 		cd.upstreams = append(cd.upstreams, backend)
 	}
+	clear(cd.tenantRoutes)
 	onChanged := cd.onChanged
 	cd.mu.Unlock()
 	if onChanged != nil {
@@ -186,8 +197,12 @@ func (cd *CompositeDispatcher) handleToolsList(ctx context.Context, call CallCon
 		}
 	}
 
+	tKey := tenantRouteKey(call.Principal.Subject)
 	cd.mu.Lock()
-	cd.toolRoutes = newRoutes
+	if _, exists := cd.tenantRoutes[tKey]; !exists && len(cd.tenantRoutes) >= maxTenantRouteEntries {
+		clear(cd.tenantRoutes)
+	}
+	cd.tenantRoutes[tKey] = newRoutes
 	cd.mu.Unlock()
 
 	if cd.maxTools > 0 && len(merged) > cd.maxTools {
@@ -202,7 +217,7 @@ func (cd *CompositeDispatcher) handleToolsCall(ctx context.Context, call CallCon
 		return nil, &RPCError{Code: -32602, Message: "missing tool name"}
 	}
 
-	route, ok := cd.resolveRoute(toolName)
+	route, ok := cd.resolveRoute(call.Principal.Subject, toolName)
 	if !ok {
 		// Prefix match fallback even before tools/list warmup.
 		route, ok = cd.resolveByPrefix(toolName)
@@ -225,10 +240,15 @@ func (cd *CompositeDispatcher) handleToolsCall(ctx context.Context, call CallCon
 	return cd.local.HandleRPC(ctx, call, req)
 }
 
-func (cd *CompositeDispatcher) resolveRoute(toolName string) (upstreamRoute, bool) {
+func (cd *CompositeDispatcher) resolveRoute(tenantSub, toolName string) (upstreamRoute, bool) {
+	tKey := tenantRouteKey(tenantSub)
 	cd.mu.RLock()
 	defer cd.mu.RUnlock()
-	r, ok := cd.toolRoutes[toolName]
+	routes, ok := cd.tenantRoutes[tKey]
+	if !ok {
+		return upstreamRoute{}, false
+	}
+	r, ok := routes[toolName]
 	return r, ok
 }
 

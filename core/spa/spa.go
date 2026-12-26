@@ -91,19 +91,19 @@ func IsPublicStaticCORSPath(reqPath string, extraPrefixes ...string) bool {
 }
 
 type cachedAsset struct {
-	data        []byte
 	etag        string
 	contentType string
+	data        []byte
 }
 
 // Handler is a standard net/http Handler serving an embedded SPA bundle.
 type Handler struct {
-	opts         Options
-	basePath     string
 	exts         map[string]bool
-	indexBytes   []byte
-	indexETag    string
 	assetCache   map[string]cachedAsset
+	basePath     string
+	indexETag    string
+	indexBytes   []byte
+	opts         Options
 	hasValidDist bool
 }
 

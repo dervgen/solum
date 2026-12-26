@@ -35,8 +35,9 @@ const (
 
 // Event represents a single immutable metadata-only audit record.
 type Event struct {
-	ID         string         `json:"id"`
+	Metadata   map[string]any `json:"metadata,omitempty"`
 	OccurredAt time.Time      `json:"occurred_at"`
+	ID         string         `json:"id"`
 	ActorID    string         `json:"actor_id,omitempty"`
 	ActorRole  string         `json:"actor_role,omitempty"`
 	Action     string         `json:"action"`
@@ -46,19 +47,18 @@ type Event struct {
 	OrgID      string         `json:"org_id,omitempty"`
 	Outcome    string         `json:"outcome"`
 	RemoteIP   string         `json:"remote_ip,omitempty"`
-	Metadata   map[string]any `json:"metadata,omitempty"`
 }
 
 // Filter scopes queries against Store.List.
 type Filter struct {
+	Since      time.Time
+	Until      time.Time
 	UserID     string
 	ActorID    string
 	Action     string
 	TargetType string
 	TargetID   string
 	OrgID      string
-	Since      time.Time
-	Until      time.Time
 	Limit      int
 }
 
@@ -179,10 +179,10 @@ func NormalizeLimit(limit int) int {
 
 // MemoryStore is a bounded thread-safe audit store optionally backed by a 0600 JSON file.
 type MemoryStore struct {
-	mu       sync.RWMutex
-	filePath string
 	redactor *redact.Redactor
+	filePath string
 	events   []Event
+	mu       sync.RWMutex
 }
 
 // NewMemoryStore creates an in-memory audit Store. If filePath is non-empty,

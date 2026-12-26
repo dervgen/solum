@@ -287,12 +287,6 @@ type InternalServiceConfig struct {
 	RequireAppPrincipal bool
 }
 
-// InternalServiceMiddleware enforces strict M2M east-west authentication using Passport JWT claims.
-func InternalServiceMiddleware(cfg InternalServiceConfig) gin.HandlerFunc {
-	mw, _ := InternalServiceMiddlewareWithShutdown(cfg)
-	return mw
-}
-
 // InternalServiceMiddlewareWithShutdown enforces strict M2M east-west authentication and
 // returns a cleanup closure that stops any internally created JWKSCache.
 func InternalServiceMiddlewareWithShutdown(cfg InternalServiceConfig) (gin.HandlerFunc, func()) {

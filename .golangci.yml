@@ -54,7 +54,6 @@ linters:
       enable-all: true
       disable:
         - shadow
-        - fieldalignment
     errcheck:
       check-type-assertions: true
       check-blank: true
