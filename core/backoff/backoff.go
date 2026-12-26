@@ -47,12 +47,11 @@ func normalizeConfig(cfg Config) Config {
 // Backoff tracks retry attempts and produces jittered exponential delays.
 // All methods are safe for concurrent use.
 type Backoff struct {
-	cfg    Config
-	randFn func() float64
-
-	mu      sync.Mutex
+	randFn  func() float64
+	cfg     Config
 	attempt int
 	cur     time.Duration
+	mu      sync.Mutex
 }
 
 // New creates a Backoff configured with cfg.

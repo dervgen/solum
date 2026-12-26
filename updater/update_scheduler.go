@@ -40,22 +40,6 @@ type updateTrigger struct {
 
 // UpdateSchedulerConfig configures the Supervisor-owned background auto-update scheduler.
 type UpdateSchedulerConfig struct {
-	StateDir          string
-	ConfigPath        string
-	Executable        string
-	ProcessArgs       []string
-	Version           string
-	Commit            string
-	AgentID           string
-	AutoUpdate        AutoUpdateConfig
-	ManifestURL       string // optional template override (defaults to DefaultUpdateManifestURL)
-	PubKeys           []ed25519.PublicKey
-	AllowLoopbackHTTP bool
-	StartupJitterMin  time.Duration
-	StartupJitterMax  time.Duration
-	DrainTimeout      time.Duration
-	BusyRetryDelay    time.Duration
-	HintMinInterval   time.Duration
 	HTTPClient        *http.Client
 	SelfCheck         func(ctx context.Context, binaryPath, expectedVersion string) error
 	DiskFreeFn        func(path string) (uint64, error)
@@ -66,22 +50,37 @@ type UpdateSchedulerConfig struct {
 	OnSwapDone        func()
 	Logger            *slog.Logger
 	Now               func() time.Time
+	StateDir          string
+	ConfigPath        string
+	Executable        string
+	Version           string
+	Commit            string
+	AgentID           string
+	ManifestURL       string // optional template override (defaults to DefaultUpdateManifestURL)
+	ProcessArgs       []string
+	PubKeys           []ed25519.PublicKey
+	AutoUpdate        AutoUpdateConfig
+	StartupJitterMin  time.Duration
+	StartupJitterMax  time.Duration
+	DrainTimeout      time.Duration
+	BusyRetryDelay    time.Duration
+	HintMinInterval   time.Duration
+	AllowLoopbackHTTP bool
 }
 
 // UpdateScheduler coordinates periodic signed update checks, background staging,
 // idle drain, atomic binary replacement, and cross-platform supervisor restart.
 type UpdateScheduler struct {
-	cfg      UpdateSchedulerConfig
-	now      func() time.Time
-	triggerC chan updateTrigger
-
-	mu               sync.Mutex
-	stateMu          sync.Mutex
-	autoCfg          AutoUpdateConfig
-	status           UpdateStatusSnapshot
-	consecutiveFails int
+	now              func() time.Time
+	triggerC         chan updateTrigger
 	firstBusyAt      time.Time
 	lastHintAt       time.Time
+	autoCfg          AutoUpdateConfig
+	status           UpdateStatusSnapshot
+	cfg              UpdateSchedulerConfig
+	consecutiveFails int
+	mu               sync.Mutex
+	stateMu          sync.Mutex
 	runInFlight      bool
 }
 

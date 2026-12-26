@@ -86,9 +86,11 @@ func TestBatch2GinAdapters(t *testing.T) {
 
 	t.Run("internal_service_middleware_fails_closed_on_empty_audience", func(t *testing.T) {
 		r := gin.New()
-		r.GET("/internal/ping", InternalServiceMiddleware(InternalServiceConfig{
+		mw, shutdown := InternalServiceMiddlewareWithShutdown(InternalServiceConfig{
 			Base: authmw.Config{JWTSecret: []byte(secret)},
-		}), func(c *gin.Context) { c.Status(http.StatusOK) })
+		})
+		defer shutdown()
+		r.GET("/internal/ping", mw, func(c *gin.Context) { c.Status(http.StatusOK) })
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/internal/ping", http.NoBody))
 		if w.Code != http.StatusUnauthorized {

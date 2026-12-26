@@ -76,21 +76,21 @@ type TokenRequest struct {
 
 // TokenResponse carries the device credential issued once pairing is approved.
 type TokenResponse struct {
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
 	Token     string    `json:"token"`
 	TokenType string    `json:"token_type"`
 	DeviceID  string    `json:"device_id"`
 	UserID    string    `json:"user_id"`
 	MaxMode   string    `json:"max_mode,omitempty"`
 	Scopes    []string  `json:"scopes,omitempty"`
-	ExpiresAt time.Time `json:"expires_at,omitzero"`
 }
 
 // PollOptions configures Client.Poll.
 type PollOptions struct {
+	Clock     clock.Clock
+	OnPending func()
 	Interval  time.Duration
 	ExpiresIn time.Duration
-	OnPending func()
-	Clock     clock.Clock
 }
 
 // Client executes RFC 8628 device-code HTTP calls without following redirects.

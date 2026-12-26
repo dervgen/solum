@@ -38,9 +38,9 @@ var (
 // APIError represents a structured non-2xx HTTP response from a device auth
 // or tunnel endpoint.
 type APIError struct {
-	StatusCode int
 	Code       string
 	Message    string
+	StatusCode int
 }
 
 // Error formats the HTTP status, machine-readable error code, and detail message.

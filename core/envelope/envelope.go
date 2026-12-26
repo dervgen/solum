@@ -41,12 +41,12 @@ var (
 
 // Envelope represents an AES-256-GCM + HKDF-SHA256 encrypted JSON persistence file.
 type Envelope struct {
-	Version    int    `json:"version"`
 	KeyID      string `json:"key_id,omitempty"`
 	KDF        string `json:"kdf"`
 	Salt       string `json:"salt"`
 	Nonce      string `json:"nonce"`
 	Ciphertext string `json:"ciphertext"`
+	Version    int    `json:"version"`
 }
 
 // KeyID returns a non-secret 8-hex-char identifier derived from masterKey for rotation observability.

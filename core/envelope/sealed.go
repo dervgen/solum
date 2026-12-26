@@ -38,12 +38,12 @@ var (
 // SealedBox carries a secret encrypted to a recipient agent's X25519 public key so
 // the control plane can relay it without persisting or reading plaintext after sealing.
 type SealedBox struct {
-	Version      int    `json:"version"`
 	Alg          string `json:"alg"`
 	EphemeralPub string `json:"ephemeral_pub"`
 	Salt         string `json:"salt"`
 	Nonce        string `json:"nonce"`
 	Ciphertext   string `json:"ciphertext"`
+	Version      int    `json:"version"`
 }
 
 func decodeStrictFixed(raw string, wantLen int, sentinel error) ([]byte, error) {

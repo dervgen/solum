@@ -11,11 +11,11 @@ import (
 
 // BaseOptions configures common Linux bubblewrap namespace and mount isolation flags.
 type BaseOptions struct {
+	Hostname       string
+	TmpfsSizeBytes string
 	UnshareAll     bool
 	UnshareNet     bool
 	ClearEnv       bool
-	Hostname       string
-	TmpfsSizeBytes string
 	OmitTmpfsSize  bool
 }
 

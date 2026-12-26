@@ -44,10 +44,10 @@ func DirectNetEnabled(cfgFlag bool) bool {
 
 // SSRFProxyOptions configures the host-side SSRF-filtered HTTP/CONNECT proxy for prewarm.
 type SSRFProxyOptions struct {
-	// AllowedPorts restricts CONNECT and plain HTTP target ports (defaults to 80 and 443).
-	AllowedPorts []int
 	// DialContext overrides the upstream dialer (defaults to httpx.SafeDialContext).
 	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	// AllowedPorts restricts CONNECT and plain HTTP target ports (defaults to 80 and 443).
+	AllowedPorts []int
 	// SkipHostValidation disables envelope.ValidateSafeHost (tests only, with custom DialContext).
 	SkipHostValidation bool
 }
@@ -56,17 +56,16 @@ type SSRFProxyOptions struct {
 // ensuring prewarm containers running under `bwrap --unshare-net` can fetch public
 // dependencies while physically blocked from reaching host loopback, IMDS, or private LANs.
 type SSRFProxy struct {
-	sockPath           string
 	ln                 net.Listener
 	srv                *http.Server
 	allowedPorts       map[int]bool
 	dialContext        func(ctx context.Context, network, addr string) (net.Conn, error)
 	transport          *http.Transport
+	sockPath           string
+	blockedCount       atomic.Int64
+	allowedCount       atomic.Int64
+	closeOnce          sync.Once
 	skipHostValidation bool
-
-	blockedCount atomic.Int64
-	allowedCount atomic.Int64
-	closeOnce    sync.Once
 }
 
 // StartSSRFProxy starts an SSRF-hardened HTTP/CONNECT forward proxy bound to sockPath (chmod 0600).

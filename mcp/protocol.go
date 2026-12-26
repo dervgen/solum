@@ -199,9 +199,18 @@ func (v *JWTValidator) ValidateToken(ctx context.Context, rawToken string) (Prin
 	if strings.TrimSpace(rawToken) == "" {
 		return Principal{}, ErrUnauthorized
 	}
+	hasRSA := v.jwksProvider != nil || v.rsaPublicKey != nil
+	var validMethods []string
+	if hasRSA {
+		validMethods = []string{jwt.SigningMethodRS256.Alg()}
+	} else if len(v.hmacSecret) > 0 {
+		validMethods = []string{jwt.SigningMethodHS256.Alg()}
+	} else {
+		return Principal{}, fmt.Errorf("%w: no jwt verification key configured", ErrUnauthorized)
+	}
 	claims := &mcpClaims{}
 	opts := []jwt.ParserOption{
-		jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg(), jwt.SigningMethodHS256.Alg()}),
+		jwt.WithValidMethods(validMethods),
 		jwt.WithExpirationRequired(),
 	}
 	if v.expectedIssuer != "" {
@@ -226,7 +235,7 @@ func (v *JWTValidator) ValidateToken(ctx context.Context, rawToken string) (Prin
 			}
 			return v.rsaPublicKey, nil
 		case jwt.SigningMethodHS256.Alg():
-			if len(v.hmacSecret) == 0 {
+			if hasRSA || len(v.hmacSecret) == 0 {
 				return nil, ErrUnauthorized
 			}
 			return v.hmacSecret, nil

@@ -461,3 +461,27 @@ func TestJWKSCache_EmptyAndMalformedResponsesFailClosed(t *testing.T) {
 		t.Fatal("empty kid lookup should fail closed locally without refetching JWKS")
 	}
 }
+
+func TestJWKSCache_NEG34002_RejectsSub2048BitRSAKey(t *testing.T) {
+	weakKey, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatalf("generate weak RSA key: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]any{makeJWKSEntry("weak-1024", &weakKey.PublicKey)},
+		})
+	}))
+	defer srv.Close()
+
+	cache := NewJWKSCache(srv.URL, WithHTTPClient(srv.Client()), WithRefreshInterval(time.Hour))
+	defer func() { _ = cache.Close() }()
+
+	if err := cache.Refresh(t.Context()); err == nil {
+		t.Fatal("expected Refresh to reject JWKS containing only a 1024-bit RSA key")
+	}
+	if _, err := cache.GetKey(t.Context(), "weak-1024"); err == nil {
+		t.Fatal("expected GetKey to reject 1024-bit RSA key")
+	}
+}

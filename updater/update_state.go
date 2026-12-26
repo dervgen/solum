@@ -30,24 +30,24 @@ const (
 // UpdateState tracks persistent self-update anti-rollback watermarks, ETag caching,
 // two-stage post-swap health verification, and crash-loop version blacklisting.
 type UpdateState struct {
+	LastSeqByTrack  map[string]uint64 `json:"last_seq_by_track,omitempty"`
+	ETagByTrack     map[string]string `json:"etag_by_track,omitempty"`
+	StartedAt       time.Time         `json:"started_at,omitzero"`
+	VerifyDeadline  time.Time         `json:"verify_deadline,omitzero"`
+	LastCheckAt     time.Time         `json:"last_check_at,omitzero"`
+	LastAppliedAt   time.Time         `json:"last_applied_at,omitzero"`
 	InstallID       string            `json:"install_id,omitempty"`
 	Phase           string            `json:"phase,omitempty"` // "" | stateIdle | statePendingVerify | "verified" | stateRolledBack
 	FromVersion     string            `json:"from_version,omitempty"`
 	ToVersion       string            `json:"to_version,omitempty"`
 	Track           string            `json:"track,omitempty"`
 	BackupPath      string            `json:"backup_path,omitempty"`
-	StartedAt       time.Time         `json:"started_at,omitzero"`
-	VerifyDeadline  time.Time         `json:"verify_deadline,omitzero"`
-	CrashCount      int               `json:"crash_count,omitempty"`
-	LastCheckAt     time.Time         `json:"last_check_at,omitzero"`
-	LastAppliedAt   time.Time         `json:"last_applied_at,omitzero"`
 	LastGoodVersion string            `json:"last_good_version,omitempty"`
 	LatestVersion   string            `json:"latest_version,omitempty"`
 	LastStatus      string            `json:"last_status,omitempty"`
 	LastError       string            `json:"last_error,omitempty"`
-	LastSeqByTrack  map[string]uint64 `json:"last_seq_by_track,omitempty"`
-	ETagByTrack     map[string]string `json:"etag_by_track,omitempty"`
 	FailedVersions  []string          `json:"failed_versions,omitempty"`
+	CrashCount      int               `json:"crash_count,omitempty"`
 }
 
 // UpdateStatusSnapshot exposes redacted auto-update state in LocalAPI /status, CLI status, and SSE.

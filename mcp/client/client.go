@@ -37,40 +37,38 @@ const (
 	maxCachedClientSessions = 1024
 )
 
+// ErrSessionExpired is returned when an upstream MCP server responds HTTP 404 for an
+// existing Mcp-Session-Id, causing the client to evict its stale session cache entry.
+var ErrSessionExpired = errors.New("mcp/client: session expired")
+
 // HTTPOptions configures a Streamable HTTP MCP client.
 type HTTPOptions struct {
-	EndpointURL     string
-	ClientName      string
-	ClientVersion   string
-	ProtocolVersion string
-	BearerToken     string
-	// TokenProvider optionally supplies dynamic per-request Bearer tokens.
-	TokenProvider func(ctx context.Context) (string, error)
-	HTTPClient    *http.Client
-	// AllowLoopbackHTTP permits http:// on loopback hosts (default false enforces https://).
+	TokenProvider     func(ctx context.Context) (string, error)
+	HTTPClient        *http.Client
+	EndpointURL       string
+	ClientName        string
+	ClientVersion     string
+	ProtocolVersion   string
+	BearerToken       string
+	MaxTools          int
 	AllowLoopbackHTTP bool
-	// MaxTools caps the number of tools returned by ListTools / RefreshCatalog (default 64).
-	MaxTools int
 }
 
 // HTTPClient is a Streamable HTTP MCP client that also satisfies mcp.UpstreamCaller.
 type HTTPClient struct {
+	tokenProvider   func(ctx context.Context) (string, error)
+	httpClient      *http.Client
+	sessions        map[string]string
+	cachedTools     map[string][]mcp.Tool
 	endpointURL     string
 	clientName      string
 	clientVersion   string
 	protocolVersion string
 	bearerToken     string
-	tokenProvider   func(ctx context.Context) (string, error)
-	httpClient      *http.Client
+	negotiated      string
 	maxTools        int
-
-	seq atomic.Int64
-
-	mu           sync.RWMutex
-	sessions     map[string]string
-	negotiated   string
-	cachedTools  []mcp.Tool
-	catalogReady bool
+	seq             atomic.Int64
+	mu              sync.RWMutex
 }
 
 // NewHTTPClient validates EndpointURL (SSRF-safe unless custom HTTPClient is injected)
@@ -123,6 +121,7 @@ func NewHTTPClient(opts HTTPOptions) (*HTTPClient, error) {
 		httpClient:      hc,
 		maxTools:        maxTools,
 		sessions:        make(map[string]string),
+		cachedTools:     make(map[string][]mcp.Tool),
 	}, nil
 }
 
@@ -239,6 +238,12 @@ func (c *HTTPClient) ListToolsWithToken(ctx context.Context, bearerToken string)
 		}
 	}
 	raw, _, rpcErr, err := c.doRPC(ctx, tok, "tools/list", map[string]any{}, true)
+	if errors.Is(err, ErrSessionExpired) {
+		if initErr := c.initializeWithToken(ctx, tok); initErr != nil {
+			return nil, initErr
+		}
+		raw, _, rpcErr, err = c.doRPC(ctx, tok, "tools/list", map[string]any{}, true)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -255,18 +260,33 @@ func (c *HTTPClient) ListToolsWithToken(ctx context.Context, bearerToken string)
 	if c.maxTools > 0 && len(tools) > c.maxTools {
 		tools = tools[:c.maxTools]
 	}
+	key := tokenSessionKey(tok)
 	c.mu.Lock()
-	c.cachedTools = append([]mcp.Tool(nil), tools...)
-	c.catalogReady = true
+	if _, exists := c.cachedTools[key]; !exists && len(c.cachedTools) >= maxCachedClientSessions {
+		clear(c.cachedTools)
+	}
+	c.cachedTools[key] = append([]mcp.Tool(nil), tools...)
 	c.mu.Unlock()
 	return tools, nil
 }
 
-// CachedTools returns the last fetched tool snapshot without performing network I/O.
+// CachedTools returns the last fetched tool snapshot for the client's default credential
+// without performing network I/O.
 func (c *HTTPClient) CachedTools() ([]mcp.Tool, bool) {
+	return c.CachedToolsForToken(c.bearerToken)
+}
+
+// CachedToolsForToken returns the last fetched tool snapshot scoped to bearerToken
+// without performing network I/O.
+func (c *HTTPClient) CachedToolsForToken(bearerToken string) ([]mcp.Tool, bool) {
+	key := tokenSessionKey(bearerToken)
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return append([]mcp.Tool(nil), c.cachedTools...), c.catalogReady
+	tools, ok := c.cachedTools[key]
+	if !ok {
+		return nil, false
+	}
+	return append([]mcp.Tool(nil), tools...), true
 }
 
 // CallTool invokes tools/call against the remote MCP server.
@@ -298,10 +318,17 @@ func (c *HTTPClient) CallToolWithToken(ctx context.Context, bearerToken, toolNam
 	if argObj == nil {
 		argObj = map[string]any{}
 	}
-	raw, _, rpcErr, err := c.doRPC(ctx, tok, "tools/call", map[string]any{
+	callParams := map[string]any{
 		"name":      toolName,
 		"arguments": argObj,
-	}, true)
+	}
+	raw, _, rpcErr, err := c.doRPC(ctx, tok, "tools/call", callParams, true)
+	if errors.Is(err, ErrSessionExpired) {
+		if initErr := c.initializeWithToken(ctx, tok); initErr != nil {
+			return nil, &mcp.RPCError{Code: -32001, Message: initErr.Error()}
+		}
+		raw, _, rpcErr, err = c.doRPC(ctx, tok, "tools/call", callParams, true)
+	}
 	if err != nil {
 		return nil, &mcp.RPCError{Code: -32000, Message: err.Error()}
 	}
@@ -484,8 +511,10 @@ func (c *HTTPClient) doRPC(ctx context.Context, tokenOverride, method string, pa
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	sentSessionID := ""
 	if sid := c.sessionIDFor(tok); sid != "" && method != "initialize" {
 		req.Header.Set(mcp.HeaderSessionID, sid)
+		sentSessionID = sid
 	}
 	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
@@ -507,18 +536,83 @@ func (c *HTTPClient) doRPC(ctx context.Context, tokenOverride, method string, pa
 	if int64(len(body)) > maxRPCResponseBytes {
 		return nil, resp.Header, nil, errors.New("mcp/client: response exceeds maximum size")
 	}
+	if resp.StatusCode == http.StatusNotFound && sentSessionID != "" {
+		c.setSessionIDFor(tok, "")
+		return nil, resp.Header, nil, fmt.Errorf("%w: %s", ErrSessionExpired, strings.TrimSpace(string(body)))
+	}
 	if resp.StatusCode >= 400 {
 		return nil, resp.Header, nil, fmt.Errorf("mcp/client http status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	var rpcResp struct {
-		Result json.RawMessage `json:"result"`
 		Error  *mcp.RPCError   `json:"error"`
+		Result json.RawMessage `json:"result"`
 	}
-	if err := json.Unmarshal(body, &rpcResp); err != nil {
-		return nil, resp.Header, nil, fmt.Errorf("mcp/client decode rpc response: %w", err)
+	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "text/event-stream") {
+		payloadBytes, sseErr := extractSSEJSONRPCFrame(body)
+		if sseErr != nil {
+			return nil, resp.Header, nil, sseErr
+		}
+		if err := json.Unmarshal(payloadBytes, &rpcResp); err != nil {
+			return nil, resp.Header, nil, fmt.Errorf("mcp/client decode sse rpc response: %w", err)
+		}
+	} else {
+		if err := json.Unmarshal(body, &rpcResp); err != nil {
+			return nil, resp.Header, nil, fmt.Errorf("mcp/client decode rpc response: %w", err)
+		}
 	}
 	return rpcResp.Result, resp.Header, rpcResp.Error, nil
+}
+
+func extractSSEJSONRPCFrame(body []byte) ([]byte, error) {
+	scanner := bufio.NewScanner(bytes.NewReader(body))
+	scanner.Buffer(make([]byte, 4096), maxSSEScannerBufSize)
+	var (
+		dataLines []string
+		candidate []byte
+	)
+	flush := func() {
+		if len(dataLines) == 0 {
+			return
+		}
+		joined := strings.TrimSpace(strings.Join(dataLines, "\n"))
+		dataLines = dataLines[:0]
+		if joined == "" || joined == "[DONE]" {
+			return
+		}
+		var probe struct {
+			ID     any             `json:"id"`
+			Result json.RawMessage `json:"result"`
+			Error  json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal([]byte(joined), &probe) == nil && (len(probe.Result) > 0 || len(probe.Error) > 0 || probe.ID != nil) {
+			candidate = []byte(joined)
+		}
+	}
+	for scanner.Scan() {
+		line := strings.TrimRight(scanner.Text(), "\r")
+		if line == "" {
+			flush()
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		if strings.HasPrefix(line, "data:") {
+			val := strings.TrimPrefix(line, "data:")
+			val = strings.TrimPrefix(val, " ")
+			dataLines = append(dataLines, val)
+		}
+	}
+	flush()
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("mcp/client scan sse rpc response: %w", err)
+	}
+	if len(candidate) == 0 {
+		return nil, errors.New("mcp/client: sse response contained no json-rpc result frame")
+	}
+	return candidate, nil
 }
 
 func isLoopbackHost(host string) bool {

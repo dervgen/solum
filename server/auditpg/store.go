@@ -19,8 +19,8 @@ const purgeBatchSize = 1000
 // Store persists immutable metadata-only audit events into PostgreSQL.
 type Store struct {
 	pool      *pgxpool.Pool
-	tableName string
 	redactor  *redact.Redactor
+	tableName string
 }
 
 // NewStore creates a PostgreSQL audit Store targeting tableName (defaults to "audit_events").

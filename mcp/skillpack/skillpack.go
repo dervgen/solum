@@ -37,16 +37,16 @@ type CommandEntry struct {
 
 // Spec configures a business-neutral exported Web Agent SKILL.md / ZIP package.
 type Spec struct {
+	ReferenceFiles  map[string]string
 	SkillName       string
 	Title           string
 	Description     string
 	MCPEndpoint     string
 	ConsoleURL      string
-	MaxTools        int
-	MaxSchemaTokens int
 	Invariants      []string
 	Commands        []CommandEntry
-	ReferenceFiles  map[string]string
+	MaxTools        int
+	MaxSchemaTokens int
 }
 
 // ValidateSkillName checks SKILL.md frontmatter naming rules.

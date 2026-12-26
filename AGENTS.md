@@ -6,4 +6,5 @@
   - `server/go.mod` and `mcp/go.mod` MUST NEVER import `gin-gonic/gin`, `pion/webrtc`, or `go-ruleguard`.
   - `sandbox/go.mod` MUST NEVER import Docker/Moby (`github.com/moby/`, `github.com/docker/`).
   - Committed `go.mod` files MUST NEVER contain local `replace => ../` directives.
+- **Go Style & Alignment**: Follow Google Go Style (`R-GO-02`), enforce `govet` `fieldalignment`, zero builtin shadowing (`min`/`max`/`len`/`cap`), and `gofmt -s` across all 10 modules.
 - **Verification**: Run `CC=clang CGO_ENABLED=1 go test -race ./...` and `CGO_ENABLED=0 golangci-lint run --config=../.golangci.yml ./...` inside each modified module before PR merge.

@@ -44,10 +44,10 @@ type RPCResponse struct {
 
 // Tool describes one MCP tool definition exposed via tools/list.
 type Tool struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description,omitempty"`
 	InputSchema map[string]any `json:"inputSchema,omitempty"`
 	Annotations map[string]any `json:"annotations,omitempty"`
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
 }
 
 // ContentBlock is a single item inside an MCP tools/call result content array.
@@ -60,8 +60,8 @@ type ContentBlock struct {
 
 // ToolResult is the canonical MCP tools/call result payload.
 type ToolResult struct {
-	Content           []ContentBlock `json:"content"`
 	StructuredContent any            `json:"structuredContent,omitempty"`
+	Content           []ContentBlock `json:"content"`
 	IsError           bool           `json:"isError,omitempty"`
 }
 
@@ -144,8 +144,8 @@ type Config struct {
 }
 
 type sseSubscriber struct {
-	tenantSub string
 	ch        chan string
+	tenantSub string
 }
 
 // Handler serves MCP Streamable HTTP (`POST/GET/DELETE /mcp`) and RFC 9728 metadata.
@@ -153,11 +153,13 @@ type Handler struct {
 	validator             TokenValidator
 	dispatcher            Dispatcher
 	readOnlyDispatcher    Dispatcher
+	sessionTree           SessionTreeHooks
 	sessions              *SessionStore
 	jobs                  *JobStore
-	sessionTree           SessionTreeHooks
 	clock                 func() time.Time
 	onSessionClose        func(tenantSub, sessionID string)
+	experimentalCaps      map[string]any
+	sseSubs               map[uint64]*sseSubscriber
 	serverName            string
 	serverVersion         string
 	resourceURI           string
@@ -165,19 +167,16 @@ type Handler struct {
 	browserRedirectURL    string
 	instructions          string
 	activeSessionHeader   string
-	experimentalCaps      map[string]any
 	authServers           []string
 	scopes                []string
 	allowedOrigins        []string
 	allowedOriginSuffixes []string
 	forbiddenProdHeaders  []string
 	maxBodyBytes          int64
+	sseSeq                atomic.Uint64
+	sseMu                 sync.RWMutex
 	requireAuth           bool
 	enableSSEStream       bool
-
-	sseMu   sync.RWMutex
-	sseSubs map[uint64]*sseSubscriber
-	sseSeq  atomic.Uint64
 }
 
 // NewHandler constructs a production Streamable HTTP MCP handler.
@@ -415,17 +414,23 @@ func (h *Handler) handleGetSSE(w http.ResponseWriter, r *http.Request, principal
 		writeJSON(w, http.StatusInternalServerError, map[string]string{fieldError: "streaming_unsupported"})
 		return
 	}
-	if sessionID := strings.TrimSpace(r.Header.Get(HeaderSessionID)); sessionID != "" {
-		if _, err := h.sessions.Resolve(sessionID, principal.Subject); err != nil {
-			status := http.StatusNotFound
-			if errors.Is(err, ErrSessionCrossTenant) {
-				status = http.StatusForbidden
-			}
-			writeJSON(w, status, map[string]string{fieldError: err.Error()})
-			return
-		}
-		w.Header().Set(HeaderSessionID, sessionID)
+	sessionID := strings.TrimSpace(r.Header.Get(HeaderSessionID))
+	if sessionID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			fieldError:   "missing_session_id",
+			fieldMessage: "Mcp-Session-Id header is required for GET SSE stream",
+		})
+		return
 	}
+	if _, err := h.sessions.Resolve(sessionID, principal.Subject); err != nil {
+		status := http.StatusNotFound
+		if errors.Is(err, ErrSessionCrossTenant) {
+			status = http.StatusForbidden
+		}
+		writeJSON(w, status, map[string]string{fieldError: err.Error()})
+		return
+	}
+	w.Header().Set(HeaderSessionID, sessionID)
 
 	subID := h.sseSeq.Add(1)
 	sub := &sseSubscriber{

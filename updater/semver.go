@@ -12,8 +12,8 @@ type AutoUpdateConfig struct {
 	Mode               string `json:"mode,omitempty"`                 // "apply" (default) | "notify" | "off"
 	Track              string `json:"track,omitempty"`                // "stable" (default) | "canary"
 	ManifestURL        string `json:"manifest_url,omitempty"`         // optional HTTPS override
-	CheckIntervalHours int    `json:"check_interval_hours,omitempty"` // default 6 (1..168)
 	MaintenanceWindow  string `json:"maintenance_window,omitempty"`   // optional local "HH:MM-HH:MM"
+	CheckIntervalHours int    `json:"check_interval_hours,omitempty"` // default 6 (1..168)
 	AllowPrerelease    bool   `json:"allow_prerelease,omitempty"`     // stable defaults false; canary always allows
 }
 

@@ -33,6 +33,7 @@ const (
 // Schema defines the well-known read-only system/hardware, role, topology, and
 // legacy label prefixes for a specific domain namespace (e.g. "solum.dervgen.dev").
 type Schema struct {
+	systemKeys        map[string]bool
 	Domain            string
 	KeyOS             string
 	KeyArch           string
@@ -46,7 +47,6 @@ type Schema struct {
 	KeyTopologyEnv    string
 	KeyTopologyRegion string
 	LegacyPrefix      string
-	systemKeys        map[string]bool
 }
 
 // NewSchema constructs a Schema scoped to domain. If domain is empty, DefaultDomain is used.
@@ -320,8 +320,8 @@ const (
 
 type requirement struct {
 	key string
-	op  selectorOp
 	val string
+	op  selectorOp
 }
 
 // Selector is a compiled Kubernetes-style label selector.
