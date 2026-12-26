@@ -6,10 +6,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	solumerrors "github.com/dervgen/solum/core/errors"
 	"github.com/dervgen/solum/core/spa"
+	"github.com/dervgen/solum/core/spa/spatest"
 	"github.com/dervgen/solum/server/authmw"
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
@@ -133,5 +135,36 @@ func TestBatch2GinAdapters(t *testing.T) {
 		if wTrav.Header().Get("Access-Control-Allow-Origin") == "*" {
 			t.Fatalf("path traversal /assets/../api/secret must NOT inherit public static CORS")
 		}
+	})
+
+	t.Run("mount_gin_spa_returns_false_without_index_and_passes_contract_with_dist", func(t *testing.T) {
+		rEmpty := gin.New()
+		if MountGinSPA(rEmpty, fstest.MapFS{"dist/.gitkeep": {Data: []byte{}}}, spa.Options{}) {
+			t.Fatalf("expected MountGinSPA to return false when index.html is missing")
+		}
+
+		rFallback := gin.New()
+		if MountGinSPA(rFallback, fstest.MapFS{"dist/.gitkeep": {Data: []byte{}}}, spa.Options{OnDisabledFallback: true}) {
+			t.Fatalf("expected MountGinSPA with OnDisabledFallback to return false when index.html is missing")
+		}
+		wFallback := httptest.NewRecorder()
+		rFallback.ServeHTTP(wFallback, httptest.NewRequest(http.MethodGet, "/api/missing", nil))
+		if wFallback.Code != http.StatusNotFound || !strings.Contains(wFallback.Header().Get("Content-Type"), "application/json") {
+			t.Fatalf("expected JSON 404 fallback, got %d %q", wFallback.Code, wFallback.Header().Get("Content-Type"))
+		}
+
+		rValid := gin.New()
+		validFS := fstest.MapFS{
+			"dist/index.html":          {Data: []byte(`<!doctype html><html><body><div id="root"></div></body></html>`)},
+			"dist/assets/index-123.js": {Data: []byte(`console.log("ok");`)},
+		}
+		if !MountGinSPA(rValid, validFS, spa.Options{}) {
+			t.Fatalf("expected MountGinSPA to return true with dist/index.html")
+		}
+		spatest.AssertSPARouterContract(t, spatest.RouterAssertOptions{
+			Handler:           rValid,
+			SampleAssetPath:   "/assets/index-123.js",
+			SampleDottedRoute: "/users/alice.smith",
+		})
 	})
 }
