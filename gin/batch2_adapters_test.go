@@ -167,4 +167,40 @@ func TestBatch2GinAdapters(t *testing.T) {
 			SampleDottedRoute: "/users/alice.smith",
 		})
 	})
+
+	t.Run("respond_validation_error_sanitizes_json_and_validator_errors", func(t *testing.T) {
+		type reqPayload struct {
+			UserID string `json:"user_id" binding:"required"`
+		}
+		r := gin.New()
+		r.POST("/check", func(c *gin.Context) {
+			var p reqPayload
+			if err := c.ShouldBindJSON(&p); err != nil {
+				RespondValidationError(c, err)
+				return
+			}
+			c.Status(http.StatusOK)
+		})
+
+		// Malformed JSON -> malformed JSON message
+		w1 := httptest.NewRecorder()
+		r.ServeHTTP(w1, httptest.NewRequest(http.MethodPost, "/check", strings.NewReader("{bad")))
+		if w1.Code != http.StatusBadRequest || !strings.Contains(w1.Body.String(), "malformed JSON") {
+			t.Fatalf("unexpected syntax error response: %d %s", w1.Code, w1.Body.String())
+		}
+
+		// Empty body -> invalid request body
+		w2 := httptest.NewRecorder()
+		r.ServeHTTP(w2, httptest.NewRequest(http.MethodPost, "/check", strings.NewReader("")))
+		if w2.Code != http.StatusBadRequest || !strings.Contains(w2.Body.String(), "invalid request body") {
+			t.Fatalf("unexpected EOF response: %d %s", w2.Code, w2.Body.String())
+		}
+
+		// Missing required field -> request validation failed + snake_case field
+		w3 := httptest.NewRecorder()
+		r.ServeHTTP(w3, httptest.NewRequest(http.MethodPost, "/check", strings.NewReader("{}")))
+		if w3.Code != http.StatusBadRequest || !strings.Contains(w3.Body.String(), "request validation failed") || !strings.Contains(w3.Body.String(), `"user_id"`) {
+			t.Fatalf("unexpected validation response: %d %s", w3.Code, w3.Body.String())
+		}
+	})
 }
