@@ -18,6 +18,12 @@ import (
 	"github.com/go-playground/validator/v10"
 )
 
+const (
+	formatJSON        = "json"
+	detailKeyRequired = "required"
+	detailKeyReason   = "reason"
+)
+
 // LocaleExtractor extracts the current request locale from a Gin context for
 // localized error responses via solumerrors.LocaleLookup.
 var LocaleExtractor func(c *gin.Context) string = LocaleFromGin
@@ -88,7 +94,7 @@ func FormatValidationErrors(err error) *ValidationDetails {
 		return &ValidationDetails{
 			Fields: []FieldError{{
 				Field:   "_body",
-				Rule:    "json",
+				Rule:    formatJSON,
 				Message: fmt.Sprintf("malformed JSON at position %d", syntaxErr.Offset),
 			}},
 		}
@@ -113,7 +119,7 @@ func RespondValidationError(c *gin.Context, err error) {
 func defaultValidationMessage(fe validator.FieldError) string {
 	field := toJSONFieldName(fe.Field())
 	switch fe.Tag() {
-	case "required":
+	case detailKeyRequired:
 		return field + " is required"
 	case "email":
 		return field + " must be a valid email address"
@@ -194,12 +200,22 @@ func SecurityHeadersWithCSP(csp string) gin.HandlerFunc {
 
 // MountGinSPA constructs a solum/core/spa Handler from distFS + opts and mounts
 // it onto r, returning true when distFS contains a valid SPA bundle or false otherwise.
+// When opts.OnDisabledFallback is true, missing or invalid distFS installs a JSON 404 NoRoute fallback.
 func MountGinSPA(r *gin.Engine, distFS fs.FS, opts spa.Options) bool {
-	if r == nil || distFS == nil {
+	if r == nil {
+		return false
+	}
+	if distFS == nil {
+		if opts.OnDisabledFallback {
+			mountDisabledSPAFallback(r)
+		}
 		return false
 	}
 	h, err := spa.NewHandler(distFS, opts)
 	if err != nil {
+		if opts.OnDisabledFallback {
+			mountDisabledSPAFallback(r)
+		}
 		return false
 	}
 	if !h.HasValidDist() {
@@ -210,6 +226,12 @@ func MountGinSPA(r *gin.Engine, distFS fs.FS, opts spa.Options) bool {
 	}
 	MountSPA(r, h)
 	return true
+}
+
+func mountDisabledSPAFallback(r *gin.Engine) {
+	r.NoRoute(func(c *gin.Context) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
+	})
 }
 
 // PublicStaticCORSMiddleware allows GET/HEAD requests under /assets/ (and
@@ -308,43 +330,24 @@ func InternalServiceMiddlewareWithShutdown(cfg InternalServiceConfig) (gin.Handl
 		}
 		if cfg.RequireAppPrincipal && !strings.EqualFold(claims.Type, authmw.PrincipalTypeApp) {
 			RespondErrorOpts(c, http.StatusForbidden, solumerrors.ECForbidden, "endpoint requires machine-to-machine application token",
-				solumerrors.WithRespondDetails(map[string]string{"reason": "app_principal_required"}))
+				solumerrors.WithRespondDetails(map[string]string{detailKeyReason: "app_principal_required"}))
 			c.Abort()
 			return
 		}
 		if len(allowedSet) > 0 && !allowedSet[claims.Subject] && !allowedSet[claims.AppID] {
 			RespondErrorOpts(c, http.StatusForbidden, solumerrors.ECForbidden, "caller identity is not in internal service allowlist",
-				solumerrors.WithRespondDetails(map[string]string{"reason": "caller_not_allowed"}))
+				solumerrors.WithRespondDetails(map[string]string{detailKeyReason: "caller_not_allowed"}))
 			c.Abort()
 			return
 		}
 		if requiredScope != "" && !claims.HasScope(requiredScope) {
 			RespondErrorOpts(c, http.StatusForbidden, solumerrors.ECForbidden, "token does not have the required internal service scope",
-				solumerrors.WithRespondDetails(map[string]string{"reason": "scope_denied"}))
+				solumerrors.WithRespondDetails(map[string]string{detailKeyReason: "scope_denied"}))
 			c.Abort()
 			return
 		}
 		c.Request = c.Request.WithContext(ctx)
-		c.Set("auth_claims", claims)
-		c.Set("principal_type", claims.Type)
-		c.Set("token_scheme", scheme)
-		c.Set("auth_method", "jwt")
-		c.Set("sub", claims.Subject)
-		if claims.Role != "" {
-			c.Set("role", claims.Role)
-		}
-		if len(claims.Roles) > 0 {
-			c.Set("user_roles", claims.Roles)
-		}
-		if len(claims.Scopes) > 0 {
-			c.Set("scopes", claims.Scopes)
-		}
-		if claims.OrgID != "" {
-			c.Set("org_id", claims.OrgID)
-		}
-		if claims.OrgSlug != "" {
-			c.Set("org_slug", claims.OrgSlug)
-		}
+		setGinAuthClaims(c, claims, scheme)
 		c.Next()
 	}
 	return mw, auth.Close
