@@ -64,3 +64,38 @@ func TestSPAHandlerFeatures(t *testing.T) {
 		}
 	}
 }
+
+func TestSPAHandlerAutoUnwrapsDistSubdirAndStaticCORS(t *testing.T) {
+	fsys := fstest.MapFS{
+		"dist/index.html":             {Data: []byte(`<!doctype html><html><body>ok</body></html>`)},
+		"dist/assets/index-123.js":    {Data: []byte(`console.log("hi");`)},
+		"dist/assets/inter-400.woff2": {Data: []byte("wOF2\x00\x01\x00\x00dummy")},
+	}
+	h, err := NewHandler(fsys, Options{})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	if !h.HasValidDist() {
+		t.Fatalf("expected auto-unwrapped dist/index.html to be valid")
+	}
+
+	recAsset := httptest.NewRecorder()
+	h.ServeHTTP(recAsset, httptest.NewRequest(http.MethodGet, "/assets/index-123.js", http.NoBody))
+	if recAsset.Code != http.StatusOK || recAsset.Header().Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("expected 200 with ACAO:*, got %d acao=%q", recAsset.Code, recAsset.Header().Get("Access-Control-Allow-Origin"))
+	}
+
+	recFont := httptest.NewRecorder()
+	h.ServeHTTP(recFont, httptest.NewRequest(http.MethodGet, "/assets/inter-400.woff2", http.NoBody))
+	if recFont.Code != http.StatusOK || recFont.Header().Get("Content-Type") != "font/woff2" {
+		t.Fatalf("expected 200 font/woff2, got %d ct=%q", recFont.Code, recFont.Header().Get("Content-Type"))
+	}
+
+	hEmpty, err := NewHandler(fstest.MapFS{"dist/.gitkeep": {Data: []byte{}}}, Options{})
+	if err != nil {
+		t.Fatalf("NewHandler empty: %v", err)
+	}
+	if hEmpty.HasValidDist() {
+		t.Fatalf("expected HasValidDist() == false when index.html is missing")
+	}
+}

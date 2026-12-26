@@ -157,7 +157,7 @@ func AssertSPARouterContract(t testing.TB, opts RouterAssertOptions) {
 		opts.ForeignOrigin = "https://passport.dervgen.com"
 	}
 
-	// GET / 鈫?200, HTML, Cache-Control no-cache, nosniff, strong ETag + 304 conditional check.
+	// GET / -> 200, HTML, Cache-Control no-cache, nosniff, strong ETag + 304 conditional check.
 	var indexETag string
 	{
 		w := httptest.NewRecorder()
@@ -181,7 +181,7 @@ func AssertSPARouterContract(t testing.TB, opts RouterAssertOptions) {
 		assertStatus(t, "GET / (If-None-Match)", w, http.StatusNotModified)
 	}
 
-	// HEAD / 鈫?200.
+	// HEAD / -> 200.
 	{
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodHead, "/", http.NoBody)
@@ -189,7 +189,7 @@ func AssertSPARouterContract(t testing.TB, opts RouterAssertOptions) {
 		assertStatus(t, "HEAD /", w, http.StatusOK)
 	}
 
-	// GET SampleAssetPath 鈫?200, immutable, ETag, nosniff, and foreign Origin ACAO: *.
+	// GET SampleAssetPath -> 200, immutable, ETag, nosniff, and foreign Origin ACAO: *.
 	if opts.SampleAssetPath != "" {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, opts.SampleAssetPath, http.NoBody)
@@ -209,7 +209,7 @@ func AssertSPARouterContract(t testing.TB, opts RouterAssertOptions) {
 		assertHeaderEquals(t, "GET "+opts.SampleAssetPath+" (CORS)", wCors, "Access-Control-Allow-Origin", "*")
 	}
 
-	// GET MissingAssetPath 鈫?404, non-HTML, no-store.
+	// GET MissingAssetPath -> 404, non-HTML, no-store.
 	{
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, opts.MissingAssetPath, http.NoBody)
@@ -219,7 +219,7 @@ func AssertSPARouterContract(t testing.TB, opts RouterAssertOptions) {
 		assertCacheControlContains(t, "GET "+opts.MissingAssetPath, w, cacheNoStore)
 	}
 
-	// GET MissingFilePath 鈫?404, non-HTML, no-store.
+	// GET MissingFilePath -> 404, non-HTML, no-store.
 	{
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, opts.MissingFilePath, http.NoBody)
@@ -229,7 +229,7 @@ func AssertSPARouterContract(t testing.TB, opts RouterAssertOptions) {
 		assertCacheControlContains(t, "GET "+opts.MissingFilePath, w, cacheNoStore)
 	}
 
-	// GET APIPath 鈫?404, application/json, no-store.
+	// GET APIPath -> 404, application/json, no-store.
 	{
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, opts.APIPath, http.NoBody)
@@ -239,7 +239,7 @@ func AssertSPARouterContract(t testing.TB, opts RouterAssertOptions) {
 		assertCacheControlContains(t, "GET "+opts.APIPath, w, cacheNoStore)
 	}
 
-	// GET SampleDottedRoute 鈫?200, text/html, no-cache (must not be captured as missing static file).
+	// GET SampleDottedRoute -> 200, text/html, no-cache (must not be captured as missing static file).
 	if opts.SampleDottedRoute != "" {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, opts.SampleDottedRoute, http.NoBody)
