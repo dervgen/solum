@@ -8,7 +8,7 @@ import (
 
 func TestValidateIdentifierAndReplaceDSN(t *testing.T) {
 	t.Parallel()
-	if err := pgtest.ValidateIdentifier("it_passport_a1b2c3"); err != nil {
+	if err := pgtest.ValidateIdentifier("it_auth_a1b2c3"); err != nil {
 		t.Fatalf("expected valid identifier: %v", err)
 	}
 	for _, bad := range []string{"", "1abc", "drop; table", "UPPER", "a-b"} {
