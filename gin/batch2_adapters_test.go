@@ -56,7 +56,7 @@ func TestBatch2GinAdapters(t *testing.T) {
 			Scopes:  []string{"services.asset_vault"},
 		})
 		w := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/internal/ping", nil)
+		req := httptest.NewRequest(http.MethodGet, "/internal/ping", http.NoBody)
 		req.Header.Set("Authorization", "Bearer "+userTok)
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusForbidden {
@@ -76,7 +76,7 @@ func TestBatch2GinAdapters(t *testing.T) {
 			Scopes:  []string{"services.asset_vault"},
 		})
 		w2 := httptest.NewRecorder()
-		req2 := httptest.NewRequest(http.MethodGet, "/internal/ping", nil)
+		req2 := httptest.NewRequest(http.MethodGet, "/internal/ping", http.NoBody)
 		req2.Header.Set("Authorization", "Bearer "+appTok)
 		r.ServeHTTP(w2, req2)
 		if w2.Code != http.StatusOK {
@@ -90,7 +90,7 @@ func TestBatch2GinAdapters(t *testing.T) {
 			Base: authmw.Config{JWTSecret: []byte(secret)},
 		}), func(c *gin.Context) { c.Status(http.StatusOK) })
 		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/internal/ping", nil))
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/internal/ping", http.NoBody))
 		if w.Code != http.StatusUnauthorized {
 			t.Fatalf("expected 401 when audience empty, got %d", w.Code)
 		}
@@ -111,7 +111,7 @@ func TestBatch2GinAdapters(t *testing.T) {
 		r.GET("/assets/../api/secret", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/app-err", nil))
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/app-err", http.NoBody))
 		if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "check id") {
 			t.Fatalf("unexpected app-err response: %d %s", w.Code, w.Body.String())
 		}
@@ -120,18 +120,18 @@ func TestBatch2GinAdapters(t *testing.T) {
 		}
 
 		wRaw := httptest.NewRecorder()
-		r.ServeHTTP(wRaw, httptest.NewRequest(http.MethodGet, "/raw-err", nil))
+		r.ServeHTTP(wRaw, httptest.NewRequest(http.MethodGet, "/raw-err", http.NoBody))
 		if wRaw.Code != http.StatusInternalServerError || strings.Contains(wRaw.Body.String(), "secret sql") {
 			t.Fatalf("raw error leaked details: %d %s", wRaw.Code, wRaw.Body.String())
 		}
 
 		wAsset := httptest.NewRecorder()
-		r.ServeHTTP(wAsset, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
+		r.ServeHTTP(wAsset, httptest.NewRequest(http.MethodGet, "/assets/app.js", http.NoBody))
 		if wAsset.Header().Get("Access-Control-Allow-Origin") != "*" {
 			t.Fatalf("expected wildcard CORS on /assets/app.js")
 		}
 		wTrav := httptest.NewRecorder()
-		r.ServeHTTP(wTrav, httptest.NewRequest(http.MethodGet, "/assets/../api/secret", nil))
+		r.ServeHTTP(wTrav, httptest.NewRequest(http.MethodGet, "/assets/../api/secret", http.NoBody))
 		if wTrav.Header().Get("Access-Control-Allow-Origin") == "*" {
 			t.Fatalf("path traversal /assets/../api/secret must NOT inherit public static CORS")
 		}
@@ -148,7 +148,7 @@ func TestBatch2GinAdapters(t *testing.T) {
 			t.Fatalf("expected MountGinSPA with OnDisabledFallback to return false when index.html is missing")
 		}
 		wFallback := httptest.NewRecorder()
-		rFallback.ServeHTTP(wFallback, httptest.NewRequest(http.MethodGet, "/api/missing", nil))
+		rFallback.ServeHTTP(wFallback, httptest.NewRequest(http.MethodGet, "/api/missing", http.NoBody))
 		if wFallback.Code != http.StatusNotFound || !strings.Contains(wFallback.Header().Get("Content-Type"), "application/json") {
 			t.Fatalf("expected JSON 404 fallback, got %d %q", wFallback.Code, wFallback.Header().Get("Content-Type"))
 		}
@@ -166,6 +166,14 @@ func TestBatch2GinAdapters(t *testing.T) {
 			SampleAssetPath:   "/assets/index-123.js",
 			SampleDottedRoute: "/users/alice.smith",
 		})
+
+		rNilFS := gin.New()
+		MountSPAWithFS(rNilFS, nil, spa.Options{})
+		wNil := httptest.NewRecorder()
+		rNilFS.ServeHTTP(wNil, httptest.NewRequest(http.MethodGet, "/dashboard", http.NoBody))
+		if wNil.Code != http.StatusNotFound || !strings.Contains(wNil.Body.String(), `"not_found"`) {
+			t.Fatalf("expected MountSPAWithFS nil distFS to return JSON 404, got %d %q", wNil.Code, wNil.Body.String())
+		}
 	})
 
 	t.Run("respond_validation_error_sanitizes_json_and_validator_errors", func(t *testing.T) {

@@ -36,27 +36,31 @@ func AuthMiddleware(auth *authmw.Authenticator) gin.HandlerFunc {
 			return
 		}
 		c.Request = c.Request.WithContext(ctx)
-		c.Set("auth_claims", claims)
-		c.Set("principal_type", claims.Type)
-		c.Set("token_scheme", scheme)
-		c.Set("auth_method", "jwt")
-		c.Set("sub", claims.Subject)
-		if claims.Role != "" {
-			c.Set("role", claims.Role)
-		}
-		if len(claims.Roles) > 0 {
-			c.Set("user_roles", claims.Roles)
-		}
-		if len(claims.Scopes) > 0 {
-			c.Set("scopes", claims.Scopes)
-		}
-		if claims.OrgID != "" {
-			c.Set("org_id", claims.OrgID)
-		}
-		if claims.OrgSlug != "" {
-			c.Set("org_slug", claims.OrgSlug)
-		}
+		setGinAuthClaims(c, claims, scheme)
 		c.Next()
+	}
+}
+
+func setGinAuthClaims(c *gin.Context, claims *authmw.Claims, scheme string) {
+	c.Set("auth_claims", claims)
+	c.Set("principal_type", claims.Type)
+	c.Set("token_scheme", scheme)
+	c.Set("auth_method", "jwt")
+	c.Set("sub", claims.Subject)
+	if claims.Role != "" {
+		c.Set("role", claims.Role)
+	}
+	if len(claims.Roles) > 0 {
+		c.Set("user_roles", claims.Roles)
+	}
+	if len(claims.Scopes) > 0 {
+		c.Set("scopes", claims.Scopes)
+	}
+	if claims.OrgID != "" {
+		c.Set("org_id", claims.OrgID)
+	}
+	if claims.OrgSlug != "" {
+		c.Set("org_slug", claims.OrgSlug)
 	}
 }
 
@@ -79,13 +83,13 @@ func RequireScope(requiredScope string) gin.HandlerFunc {
 		claims, ok := ClaimsFromGin(c)
 		if !ok {
 			RespondError(c, http.StatusForbidden, solumerrors.ECForbidden, "no claims in context",
-				map[string]any{"required": requiredScope})
+				map[string]any{detailKeyRequired: requiredScope})
 			c.Abort()
 			return
 		}
 		if !claims.HasScope(requiredScope) {
 			RespondError(c, http.StatusForbidden, solumerrors.ECForbidden, "token does not have the required scope",
-				map[string]any{"required": requiredScope, "granted": claims.Scopes})
+				map[string]any{detailKeyRequired: requiredScope, "granted": claims.Scopes})
 			c.Abort()
 			return
 		}

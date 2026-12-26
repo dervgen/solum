@@ -47,19 +47,10 @@ func AuthMiddlewareWithShutdown(cfg authmw.Config) (gin.HandlerFunc, func()) {
 }
 
 // MountSPAWithFS constructs a solum/core/spa Handler from distFS + opts and mounts it as Gin NoRoute.
-// If distFS is nil or invalid, falls back to a JSON 404 handler.
+// It delegates to MountGinSPA with OnDisabledFallback enabled so missing or invalid distFS falls back to JSON 404.
 func MountSPAWithFS(r *gin.Engine, distFS fs.FS, opts spa.Options) {
-	if r == nil {
-		return
-	}
-	h, err := spa.NewHandler(distFS, opts)
-	if err != nil {
-		r.NoRoute(func(c *gin.Context) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
-		})
-		return
-	}
-	MountSPA(r, h)
+	opts.OnDisabledFallback = true
+	MountGinSPA(r, distFS, opts)
 }
 
 // MountOIDCBFF registers /api/v1/auth/config and, when cfg.OIDC is non-nil,
@@ -107,7 +98,7 @@ func MountOIDCRoutes(group *gin.RouterGroup, client *oidcsso.Client, opts OIDCRo
 			RespondError(c, http.StatusBadGateway, solumerrors.ECInternalError, "failed to initiate OIDC SSO", nil)
 			return
 		}
-		if c.Query("mode") == "json" || c.Query("format") == "json" {
+		if c.Query("mode") == formatJSON || c.Query("format") == formatJSON {
 			c.JSON(http.StatusOK, gin.H{"authorize_url": authURL})
 			return
 		}
