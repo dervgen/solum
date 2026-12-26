@@ -105,11 +105,12 @@ func SanitizeMetadata(in map[string]any, redactor *redact.Redactor) map[string]a
 	if len(in) == 0 {
 		return nil
 	}
+	r := redactor
+	if r == nil {
+		r = redact.NewRedactor()
+	}
 	scrub := func(s string) string {
-		if redactor != nil {
-			return redactor.RedactString(s)
-		}
-		return redact.NewRedactor().RedactString(s)
+		return r.RedactString(s)
 	}
 	out := make(map[string]any, min(len(in), maxMetadataEntries))
 	for k, v := range in {

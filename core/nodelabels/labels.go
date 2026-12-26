@@ -26,12 +26,12 @@ const (
 	// MaxSelectorTerms caps comma-separated requirements in one selector expression.
 	MaxSelectorTerms = 16
 	// DefaultDomain is the default DNS domain namespace for Schema keys.
-	DefaultDomain = "solum.dervgen.dev"
+	DefaultDomain = "solum.local"
 	labelTrue     = "true"
 )
 
 // Schema defines the well-known read-only system/hardware, role, topology, and
-// legacy label prefixes for a specific domain namespace (e.g. "solum.dervgen.dev").
+// legacy label prefixes for a specific domain namespace (e.g. "solum.local").
 type Schema struct {
 	systemKeys        map[string]bool
 	Domain            string
@@ -100,7 +100,7 @@ var standardTopologyEnvs = map[string]bool{
 	"home":   true,
 	"office": true,
 	"cloud":  true,
-	"colab":  true,
+	"edge":   true,
 	"hosted": true,
 }
 

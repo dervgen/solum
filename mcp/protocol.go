@@ -19,9 +19,11 @@ import (
 
 const (
 	// ProtocolVersionLatest is the canonical MCP Streamable HTTP version.
-	ProtocolVersionLatest = "2025-06-18"
-	// ProtocolVersion20260126 supports newer Streamable HTTP clients (graft parity).
+	ProtocolVersionLatest = "2026-01-26"
+	// ProtocolVersion20260126 identifies the 2026-01-26 Streamable HTTP protocol revision.
 	ProtocolVersion20260126 = "2026-01-26"
+	// ProtocolVersion20250618 supports 2025-06-18 Streamable HTTP clients.
+	ProtocolVersion20250618 = "2025-06-18"
 	// ProtocolVersion20251125 matches the version emitted by Gemini Web Connected Apps.
 	ProtocolVersion20251125 = "2025-11-25"
 	// ProtocolVersion20250326 supports intermediate Streamable HTTP clients.
@@ -89,19 +91,10 @@ var (
 	ErrJobNotFound = errors.New("async job not found")
 )
 
-// DefaultAllowedOIDCRoles mirrors Passport's standard role hierarchy (`admin`, `operator`,
-// `builder`, `viewer`) while excluding `customer` by default from editor/console surfaces.
-func DefaultAllowedOIDCRoles() []string {
+// DefaultAllowedRoles returns the default hierarchical OIDC role set
+// (`admin`, `operator`, `builder`, `viewer`) for console/editor MCP surfaces.
+func DefaultAllowedRoles() []string {
 	return []string{"admin", "operator", "builder", "viewer"}
-}
-
-// KnownReadOnlyTools lists ForgeKit Core tools guaranteed to be read-only even before catalog warmup.
-var KnownReadOnlyTools = map[string]bool{
-	"forge_describe_self":         true,
-	"forge_inspect_document":      true,
-	"forge_list_instances":        true,
-	"forgekit_query_api":          true,
-	"viewport_capture_screenshot": true,
 }
 
 // Principal describes the verified caller identity extracted from an OAuth 2.1 Bearer JWT.

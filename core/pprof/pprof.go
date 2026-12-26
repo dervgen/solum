@@ -33,7 +33,7 @@ func NewMux() *http.ServeMux {
 }
 
 // Start validates loopback binding, opens a listener synchronously, and
-// returns a shutdown hook suitable for cbshutdown.Manager.
+// returns a shutdown hook suitable for shutdown.Manager.
 func Start(cfg Config, logger *slog.Logger) (func(context.Context) error, net.Addr, error) {
 	if !cfg.Enabled {
 		return func(context.Context) error { return nil }, nil, nil

@@ -7,8 +7,8 @@ package solumgin
 
 import (
 	"errors"
+	"io/fs"
 	"net/http"
-	"strings"
 
 	solumerrors "github.com/dervgen/solum/core/errors"
 	"github.com/dervgen/solum/core/health"
@@ -65,29 +65,6 @@ func SecurityHeaders(opts httpmw.SecurityHeadersOptions) gin.HandlerFunc {
 	}
 }
 
-// MaxBodyBytes returns a Gin middleware enforcing a route-aware request body limit.
-func MaxBodyBytes(defaultLimit int64, exemptPathMatcher func(path string) bool) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if defaultLimit <= 0 || c.Request == nil {
-			c.Next()
-			return
-		}
-		if exemptPathMatcher != nil && c.Request.URL != nil && exemptPathMatcher(c.Request.URL.Path) {
-			c.Next()
-			return
-		}
-		if c.Request.ContentLength > defaultLimit {
-			RespondError(c, http.StatusRequestEntityTooLarge, solumerrors.ECBadRequest, "request body too large", nil)
-			c.Abort()
-			return
-		}
-		if c.Request.Body != nil {
-			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, defaultLimit)
-		}
-		c.Next()
-	}
-}
-
 // Locale returns a Gin middleware negotiating request locale from Accept-Language / X-Locale.
 func Locale() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -121,14 +98,48 @@ func MountHealth(r gin.IRoutes, h *health.Handler) {
 	r.GET("/readyz", gin.WrapF(h.ReadyHTTP()))
 }
 
-// MountSPA attaches a solum/core/spa Handler as the Gin NoRoute fallback.
-func MountSPA(r *gin.Engine, h *spa.Handler) {
+// MountSPAHandler attaches an existing solum/core/spa Handler as the Gin NoRoute fallback.
+func MountSPAHandler(r *gin.Engine, h *spa.Handler) {
+	if r == nil || h == nil {
+		return
+	}
 	r.NoRoute(func(c *gin.Context) {
 		h.ServeHTTP(c.Writer, c.Request)
 	})
 }
 
-// IsPublicStaticCORSPath delegates to spa.IsPublicStaticCORSPath.
-func IsPublicStaticCORSPath(reqPath string, extraPrefixes ...string) bool {
-	return spa.IsPublicStaticCORSPath(strings.TrimSpace(reqPath), extraPrefixes...)
+// MountSPA constructs a solum/core/spa Handler from distFS + opts and mounts
+// it onto r, returning true when distFS contains a valid SPA bundle or false otherwise.
+// When opts.OnDisabledFallback is true, missing or invalid distFS installs a JSON 404 NoRoute fallback.
+func MountSPA(r *gin.Engine, distFS fs.FS, opts spa.Options) bool {
+	if r == nil {
+		return false
+	}
+	if distFS == nil {
+		if opts.OnDisabledFallback {
+			mountDisabledSPAFallback(r)
+		}
+		return false
+	}
+	h, err := spa.NewHandler(distFS, opts)
+	if err != nil {
+		if opts.OnDisabledFallback {
+			mountDisabledSPAFallback(r)
+		}
+		return false
+	}
+	if !h.HasValidDist() {
+		if opts.OnDisabledFallback {
+			MountSPAHandler(r, h)
+		}
+		return false
+	}
+	MountSPAHandler(r, h)
+	return true
+}
+
+func mountDisabledSPAFallback(r *gin.Engine) {
+	r.NoRoute(func(c *gin.Context) {
+		RespondError(c, http.StatusNotFound, solumerrors.ECNotFound, "not found", nil)
+	})
 }

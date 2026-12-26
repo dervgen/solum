@@ -12,11 +12,15 @@ import (
 	"github.com/dervgen/solum/core/httpmw"
 	"github.com/dervgen/solum/core/spa"
 	"github.com/dervgen/solum/server/authmw"
-	"github.com/dervgen/solum/server/feature"
-	"github.com/dervgen/solum/server/ratelimit"
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 )
+
+type fakeFlagEval map[string]bool
+
+func (f fakeFlagEval) IsEnabled(_ context.Context, flagName, _ string) bool {
+	return f[flagName]
+}
 
 func init() {
 	gin.SetMode(gin.TestMode)
@@ -30,9 +34,7 @@ func TestSolumGinAdapters(t *testing.T) {
 	})
 	defer auth.Close()
 
-	flags := feature.NewMemoryStore()
-	flags.Set("alpha", feature.Flag{Enabled: true, Percentage: 100})
-	eval := feature.NewEvaluator(flags)
+	eval := fakeFlagEval{"alpha": true}
 
 	h := health.NewHandler()
 	h.AddChecker("ok", health.CheckerFunc(func(_ context.Context) health.Check {
@@ -50,10 +52,10 @@ func TestSolumGinAdapters(t *testing.T) {
 	r.Use(RequestID(), SecurityHeaders(httpmw.SecurityHeadersOptions{}), Locale(), MetricsMiddleware("gin-test"), OTelMiddleware("gin-test"))
 	MountHealth(r, h)
 	MountMetrics(r, "/metrics")
-	MountSPA(r, spaH)
+	MountSPAHandler(r, spaH)
 
 	api := r.Group("/api")
-	api.Use(AuthMiddleware(auth), RequireScope("read"), RateLimitTokenBucket(ratelimit.NewTokenBucket(10, 5)))
+	api.Use(AuthMiddleware(auth), RequireScope("read"))
 	api.GET("/beta", RequireFlag(eval, "alpha", nil), func(c *gin.Context) {
 		cl, ok := ClaimsFromGin(c)
 		if !ok || cl.OrgSlug != "acme" {

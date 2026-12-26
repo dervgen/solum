@@ -2,13 +2,11 @@ package solumgin
 
 import (
 	"context"
-	"io/fs"
 	"net/http"
 	"strings"
 	"time"
 
 	solumerrors "github.com/dervgen/solum/core/errors"
-	"github.com/dervgen/solum/core/spa"
 	"github.com/dervgen/solum/server/authmw"
 	"github.com/dervgen/solum/server/oidcsso"
 	"github.com/gin-gonic/gin"
@@ -44,13 +42,6 @@ type OIDCBFFConfig struct {
 func AuthMiddlewareWithShutdown(cfg authmw.Config) (gin.HandlerFunc, func()) {
 	auth := authmw.NewAuthenticator(cfg)
 	return AuthMiddleware(auth), auth.Close
-}
-
-// MountSPAWithFS constructs a solum/core/spa Handler from distFS + opts and mounts it as Gin NoRoute.
-// It delegates to MountGinSPA with OnDisabledFallback enabled so missing or invalid distFS falls back to JSON 404.
-func MountSPAWithFS(r *gin.Engine, distFS fs.FS, opts spa.Options) {
-	opts.OnDisabledFallback = true
-	MountGinSPA(r, distFS, opts)
 }
 
 // MountOIDCBFF registers /api/v1/auth/config and, when cfg.OIDC is non-nil,
@@ -196,7 +187,7 @@ func handleOIDCGetCallback(client *oidcsso.Client, hook OnAuthenticatedHook) gin
 		}
 		if hook != nil {
 			if hookErr := hook(c.Request.Context(), c, res); hookErr != nil {
-				client.DeleteRedisSessionCookie(c.Request.Context(), res.SealedCookie)
+				client.DeleteSessionCookie(c.Request.Context(), res.SealedCookie)
 				RespondError(c, http.StatusForbidden, solumerrors.ECForbidden, hookErr.Error(), nil)
 				return
 			}
@@ -223,7 +214,7 @@ func handleOIDCPostCallback(client *oidcsso.Client, hook OnAuthenticatedHook) gi
 		}
 		if hook != nil {
 			if hookErr := hook(c.Request.Context(), c, res); hookErr != nil {
-				client.DeleteRedisSessionCookie(c.Request.Context(), res.SealedCookie)
+				client.DeleteSessionCookie(c.Request.Context(), res.SealedCookie)
 				RespondError(c, http.StatusForbidden, solumerrors.ECForbidden, hookErr.Error(), nil)
 				return
 			}
@@ -246,7 +237,7 @@ func handleOIDCGetLogout(client *oidcsso.Client) gin.HandlerFunc {
 			idTokenHint = sess.IDToken
 		}
 		if rawCookie, err := c.Cookie(client.CookieName()); err == nil {
-			client.DeleteRedisSessionCookie(c.Request.Context(), rawCookie)
+			client.DeleteSessionCookie(c.Request.Context(), rawCookie)
 		}
 		clearOIDCSessionCookie(c, client)
 		logoutURL := client.EndSessionURL(c.Request.Context(), idTokenHint, c.Query("post_logout_redirect_uri"))
@@ -265,7 +256,7 @@ func handleOIDCPostLogout(client *oidcsso.Client) gin.HandlerFunc {
 			idTokenHint = sess.IDToken
 		}
 		if rawCookie, err := c.Cookie(client.CookieName()); err == nil {
-			client.DeleteRedisSessionCookie(c.Request.Context(), rawCookie)
+			client.DeleteSessionCookie(c.Request.Context(), rawCookie)
 		}
 		clearOIDCSessionCookie(c, client)
 		logoutURL := client.EndSessionURL(c.Request.Context(), idTokenHint, c.Query("post_logout_redirect_uri"))
@@ -290,12 +281,12 @@ func handleOIDCPostRefresh(client *oidcsso.Client) gin.HandlerFunc {
 		}
 		next, sealed, err := client.RefreshSession(c.Request.Context(), sess)
 		if err != nil {
-			client.DeleteRedisSessionCookie(c.Request.Context(), oldCookie)
+			client.DeleteSessionCookie(c.Request.Context(), oldCookie)
 			clearOIDCSessionCookie(c, client)
 			RespondError(c, http.StatusUnauthorized, solumerrors.ECUnauthorized, "failed to refresh session", nil)
 			return
 		}
-		client.DeleteRedisSessionCookie(c.Request.Context(), oldCookie)
+		client.DeleteSessionCookie(c.Request.Context(), oldCookie)
 		setOIDCSessionCookie(c, client, sealed, client.SessionCookieExpiresAt(next))
 		c.JSON(http.StatusOK, gin.H{
 			oidcJSONKeyAuthenticated: true,

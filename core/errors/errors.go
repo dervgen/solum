@@ -18,17 +18,16 @@ import (
 type ErrorCode = string
 
 // Structured default error codes for the shared foundation layer.
-// Preserves CB_* values for cross-service wire compatibility.
 const (
-	ECBadRequest        ErrorCode = "CB_BAD_REQUEST"
-	ECUnauthorized      ErrorCode = "CB_UNAUTHORIZED"
-	ECForbidden         ErrorCode = "CB_FORBIDDEN"
-	ECNotFound          ErrorCode = "CB_NOT_FOUND"
-	ECConflict          ErrorCode = "CB_CONFLICT"
-	ECInternalError     ErrorCode = "CB_INTERNAL_ERROR"
-	ECRateLimitExceeded ErrorCode = "CB_RATE_LIMIT_EXCEEDED"
-	ECFeatureDisabled   ErrorCode = "CB_FEATURE_DISABLED"
-	ECValidationFailed  ErrorCode = "CB_VALIDATION_FAILED"
+	ECBadRequest        ErrorCode = "SOLUM_BAD_REQUEST"
+	ECUnauthorized      ErrorCode = "SOLUM_UNAUTHORIZED"
+	ECForbidden         ErrorCode = "SOLUM_FORBIDDEN"
+	ECNotFound          ErrorCode = "SOLUM_NOT_FOUND"
+	ECConflict          ErrorCode = "SOLUM_CONFLICT"
+	ECInternalError     ErrorCode = "SOLUM_INTERNAL_ERROR"
+	ECRateLimitExceeded ErrorCode = "SOLUM_RATE_LIMIT_EXCEEDED"
+	ECFeatureDisabled   ErrorCode = "SOLUM_FEATURE_DISABLED"
+	ECValidationFailed  ErrorCode = "SOLUM_VALIDATION_FAILED"
 )
 
 // AppError is a structured application error that maps to an HTTP status code
@@ -110,11 +109,6 @@ func (e *AppError) WithFixHint(hint string) *AppError {
 	return e
 }
 
-// WithHint is a concise alias for WithFixHint.
-func (e *AppError) WithHint(hint string) *AppError {
-	return e.WithFixHint(hint)
-}
-
 // BadRequest creates a 400 Bad Request AppError.
 func BadRequest(msg string) *AppError {
 	return &AppError{Code: http.StatusBadRequest, ErrorCode: ECBadRequest, Message: msg}
@@ -177,9 +171,6 @@ type Envelope struct {
 	Error ErrorBody `json:"error"`
 }
 
-// ErrorResponse is a wire-compatible alias for Envelope.
-type ErrorResponse = Envelope
-
 // RespondOption configures optional fields on an ErrorBody.
 type RespondOption func(*ErrorBody)
 
@@ -198,7 +189,7 @@ func WithRespondHint(hint string) RespondOption {
 var LocaleLookup func(code ErrorCode, locale string) (string, bool)
 
 // WriteHTTP writes an error as a unified JSON envelope to a standard http.ResponseWriter.
-// Non-AppError errors are sanitized as 500 CB_INTERNAL_ERROR without leaking internal messages.
+// Non-AppError errors are sanitized as 500 SOLUM_INTERNAL_ERROR without leaking internal messages.
 func WriteHTTP(w http.ResponseWriter, err error) {
 	if appErr, ok := AsAppError(err); ok {
 		WriteCodeHTTP(w, appErr.HTTPStatus(), appErr.ResolvedErrorCode(), appErr.Message, appErr.Details, appErr.AgentFixHint)

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dervgen/solum/core/httpmw"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
@@ -22,9 +23,39 @@ var (
 	httpRequestsInFlight *prometheus.GaugeVec
 )
 
-const labelService = "service"
+const (
+	labelService    = "service"
+	maxMetricRoutes = 256
+	overflowRoute   = "_overflow"
+)
 
-var httpMetricLabels = []string{labelService, "method", "route", "status_code"}
+var (
+	routeSetMu       sync.RWMutex
+	knownRoutes      = make(map[string]struct{}, maxMetricRoutes)
+	httpMetricLabels = []string{labelService, "method", "route", "status_code"}
+)
+
+func capRouteCardinality(route string) string {
+	if route == "" {
+		return "_unmatched"
+	}
+	routeSetMu.RLock()
+	_, ok := knownRoutes[route]
+	routeSetMu.RUnlock()
+	if ok {
+		return route
+	}
+	routeSetMu.Lock()
+	defer routeSetMu.Unlock()
+	if _, exists := knownRoutes[route]; exists {
+		return route
+	}
+	if len(knownRoutes) >= maxMetricRoutes {
+		return overflowRoute
+	}
+	knownRoutes[route] = struct{}{}
+	return route
+}
 
 // InitRegistry registers the standard HTTP RED metrics once in the default registry.
 func InitRegistry() {
@@ -91,27 +122,11 @@ func ObserveHTTPRequest(serviceName, method, route string, statusCode int, durat
 	if serviceName == "" {
 		serviceName = "unknown_service"
 	}
-	if route == "" {
-		route = "_unmatched"
-	}
+	route = capRouteCardinality(route)
 	m := NormalizeHTTPMethod(method)
 	status := strconv.Itoa(statusCode)
 	httpRequestsTotal.WithLabelValues(serviceName, m, route, status).Inc()
 	httpRequestDuration.WithLabelValues(serviceName, m, route, status).Observe(duration.Seconds())
-}
-
-type statusRecorder struct {
-	http.ResponseWriter
-	status int
-}
-
-func (sr *statusRecorder) WriteHeader(code int) {
-	sr.status = code
-	sr.ResponseWriter.WriteHeader(code)
-}
-
-func (sr *statusRecorder) Unwrap() http.ResponseWriter {
-	return sr.ResponseWriter
 }
 
 // MiddlewareHTTP wraps next with Prometheus RED metrics recording.
@@ -127,7 +142,7 @@ func MiddlewareHTTP(serviceName string, routeFn func(*http.Request) string, next
 		IncInFlight(serviceName)
 		defer DecInFlight(serviceName)
 
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		rec := httpmw.NewStatusRecorder(w)
 		if next != nil {
 			next.ServeHTTP(rec, r)
 		}
@@ -137,7 +152,7 @@ func MiddlewareHTTP(serviceName string, routeFn func(*http.Request) string, next
 		} else if r.Pattern != "" {
 			route = r.Pattern
 		}
-		ObserveHTTPRequest(serviceName, r.Method, route, rec.status, time.Since(start))
+		ObserveHTTPRequest(serviceName, r.Method, route, rec.StatusCode, time.Since(start))
 	})
 }
 

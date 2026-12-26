@@ -1,11 +1,11 @@
 {
-    "CB_BAD_REQUEST": "Bad request",
-    "CB_UNAUTHORIZED": "Authentication required",
-    "CB_FORBIDDEN": "Access denied",
-    "CB_NOT_FOUND": "Resource not found",
-    "CB_CONFLICT": "Resource conflict",
-    "CB_INTERNAL_ERROR": "Internal server error",
-    "CB_RATE_LIMIT_EXCEEDED": "Too many requests, please try again later",
-    "CB_VALIDATION_FAILED": "Request validation failed",
-    "CB_FEATURE_DISABLED": "This feature is currently disabled"
+    "SOLUM_BAD_REQUEST": "Bad request",
+    "SOLUM_UNAUTHORIZED": "Authentication required",
+    "SOLUM_FORBIDDEN": "Access denied",
+    "SOLUM_NOT_FOUND": "Resource not found",
+    "SOLUM_CONFLICT": "Resource conflict",
+    "SOLUM_INTERNAL_ERROR": "Internal server error",
+    "SOLUM_RATE_LIMIT_EXCEEDED": "Too many requests, please try again later",
+    "SOLUM_VALIDATION_FAILED": "Request validation failed",
+    "SOLUM_FEATURE_DISABLED": "This feature is currently disabled"
 }

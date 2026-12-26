@@ -1,5 +1,5 @@
 // Package gitx provides hardened git subprocess execution, ref validation,
-// and process-group cancellation shared across graft packages.
+// and process-group cancellation for Go services and CLI agents.
 package gitx
 
 import (

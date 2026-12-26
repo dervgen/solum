@@ -25,7 +25,6 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/dervgen/solum/server/authmw"
-	cbredis "github.com/dervgen/solum/server/redis"
 )
 
 const (
@@ -33,7 +32,7 @@ const (
 	defaultStateTTL     = 5 * time.Minute
 	defaultSessionTTL   = 12 * time.Hour
 	defaultHTTPTimeout  = 10 * time.Second
-	defaultCookieName   = "dervgen_oidc_session"
+	defaultCookieName   = "solum_oidc_session"
 	maxResponseBytes    = 1 << 20 // 1 MiB
 )
 
@@ -53,7 +52,8 @@ var (
 // Config configures the shared OIDC Authorization Code + PKCE SSO client.
 type Config struct {
 	HTTPClient        *http.Client
-	Redis             *cbredis.Client
+	StateStore        StateStore
+	SessionStore      SessionKVStore
 	JWKS              *authmw.JWKSCache
 	IssuerURL         string
 	ClientID          string
@@ -141,10 +141,8 @@ func NewClient(cfg Config) (*Client, error) {
 		return nil, err
 	}
 
-	var store StateStore
-	if cfg.Redis != nil {
-		store = NewRedisStateStore(cfg.Redis)
-	} else {
+	store := cfg.StateStore
+	if store == nil {
 		store = NewMemoryStateStore()
 	}
 
@@ -532,7 +530,7 @@ func (c *Client) RefreshSession(ctx context.Context, current *Session) (*Session
 	return next, sealed, nil
 }
 
-// sealSessionCookie stores full session tokens in Redis when configured (keeping the browser
+// sealSessionCookie stores full session tokens in SessionStore when configured (keeping the browser
 // cookie compact at ~47 bytes to avoid RFC 6265 4 KiB silent cookie drops), or falls back to
 // a stateless AES-256-GCM cookie that strips optional IDToken if the encoded payload exceeds
 // maxStatelessCookieBytes.
@@ -541,14 +539,14 @@ func (c *Client) sealSessionCookie(ctx context.Context, sess *Session) (string, 
 	if err != nil {
 		return "", err
 	}
-	if c.cfg.Redis != nil {
+	if c.cfg.SessionStore != nil {
 		sid, sidErr := randomURLSafeToken(32)
 		if sidErr != nil {
 			return "", fmt.Errorf("generate session id: %w", sidErr)
 		}
 		storeTTL := c.sessionCookieTTL(sess)
-		if storeErr := c.cfg.Redis.Set(ctx, redisSessionKeyPrefix+sid, sealed, storeTTL); storeErr != nil {
-			return "", fmt.Errorf("store oidc session in redis: %w", storeErr)
+		if storeErr := c.cfg.SessionStore.Set(ctx, redisSessionKeyPrefix+sid, sealed, storeTTL); storeErr != nil {
+			return "", fmt.Errorf("store oidc session in session store: %w", storeErr)
 		}
 		return redisSessionCookiePrefix + sid, nil
 	}
@@ -557,7 +555,7 @@ func (c *Client) sealSessionCookie(ctx context.Context, sess *Session) (string, 
 		compact.IDToken = ""
 		compactSealed, cErr := c.codec.Seal(&compact)
 		if cErr == nil && len(compactSealed) < len(sealed) {
-			slog.Warn("oidcsso stateless session cookie exceeded 3800 bytes; stripped optional id_token (configure Config.Redis for server-side BFF sessions)",
+			slog.Warn("oidcsso stateless session cookie exceeded 3800 bytes; stripped optional id_token (configure Config.SessionStore for server-side BFF sessions)",
 				"original_bytes", len(sealed),
 				"compact_bytes", len(compactSealed),
 			)
@@ -594,7 +592,7 @@ func (c *Client) SessionCookieExpiresAt(sess *Session) time.Time {
 	return exp
 }
 
-// UnsealSessionCookie decodes a sealed session cookie (resolving Redis reference cookies when configured).
+// UnsealSessionCookie decodes a sealed session cookie (resolving server-side reference cookies when configured).
 func (c *Client) UnsealSessionCookie(ctx context.Context, rawCookie string, allowExpired bool) (*Session, error) {
 	trimmed := strings.TrimSpace(rawCookie)
 	if trimmed == "" {
@@ -602,10 +600,10 @@ func (c *Client) UnsealSessionCookie(ctx context.Context, rawCookie string, allo
 	}
 	encoded := trimmed
 	if sid, isRef := strings.CutPrefix(trimmed, redisSessionCookiePrefix); isRef {
-		if sid == "" || c.cfg.Redis == nil {
+		if sid == "" || c.cfg.SessionStore == nil {
 			return nil, ErrSessionInvalid
 		}
-		stored, err := c.cfg.Redis.Get(ctx, redisSessionKeyPrefix+sid)
+		stored, err := c.cfg.SessionStore.Get(ctx, redisSessionKeyPrefix+sid)
 		if err != nil || strings.TrimSpace(stored) == "" {
 			return nil, ErrSessionInvalid
 		}
@@ -617,17 +615,17 @@ func (c *Client) UnsealSessionCookie(ctx context.Context, rawCookie string, allo
 	return c.codec.Unseal(encoded)
 }
 
-// DeleteRedisSessionCookie removes a Redis-backed session reference cookie if present.
-func (c *Client) DeleteRedisSessionCookie(ctx context.Context, rawCookie string) {
-	if c.cfg.Redis == nil {
+// DeleteSessionCookie removes a server-side session reference cookie from SessionStore if present.
+func (c *Client) DeleteSessionCookie(ctx context.Context, rawCookie string) {
+	if c.cfg.SessionStore == nil {
 		return
 	}
 	sid, isRef := strings.CutPrefix(strings.TrimSpace(rawCookie), redisSessionCookiePrefix)
 	if !isRef || sid == "" {
 		return
 	}
-	if err := c.cfg.Redis.Del(ctx, redisSessionKeyPrefix+sid); err != nil {
-		slog.Debug("oidcsso delete redis session failed", "error", err)
+	if err := c.cfg.SessionStore.Del(ctx, redisSessionKeyPrefix+sid); err != nil {
+		slog.Debug("oidcsso delete session failed", "error", err)
 	}
 }
 

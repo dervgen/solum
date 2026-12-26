@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -206,5 +207,44 @@ func TestNEG34002_SecurityMCPConformanceAndTenantRouteIsolation(t *testing.T) {
 	}
 	if len(upB.calls) != 1 || upB.calls[0] != "tok-bob:shared_tool" {
 		t.Fatalf("expected bob routed to upB, got upA.calls=%v upB.calls=%v", upA.calls, upB.calls)
+	}
+}
+
+type stubTokenValidator struct{}
+
+func (stubTokenValidator) ValidateToken(_ context.Context, _ string) (Principal, error) {
+	return Principal{Subject: "usr_1", Scopes: []string{"mcp:read"}}, nil
+}
+
+func TestHandler_NegRejectsLocalhostOriginWhenAuthRequired(t *testing.T) {
+	// NEG-341-02: RequireAuth=true must NOT implicitly allow http://localhost Origin.
+	hAuth := NewHandler(Config{
+		ServerName:  "auth-mcp",
+		RequireAuth: true,
+		Validator:   stubTokenValidator{},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+	req.Header.Set("Origin", "http://localhost:3000")
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec := httptest.NewRecorder()
+	hAuth.ServeMCP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for unapproved localhost Origin when RequireAuth=true, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Explicit AllowedOrigins still permits localhost when intentionally configured.
+	hExplicit := NewHandler(Config{
+		ServerName:     "auth-mcp-explicit",
+		RequireAuth:    true,
+		AllowedOrigins: []string{"http://localhost:3000"},
+		Validator:      stubTokenValidator{},
+	})
+	req2 := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+	req2.Header.Set("Origin", "http://localhost:3000")
+	req2.Header.Set("Authorization", "Bearer test-token")
+	rec2 := httptest.NewRecorder()
+	hExplicit.ServeMCP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 for explicitly allowed localhost Origin, got %d body=%s", rec2.Code, rec2.Body.String())
 	}
 }

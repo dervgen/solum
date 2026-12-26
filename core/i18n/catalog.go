@@ -65,7 +65,7 @@ func NewCatalog(fs embed.FS, dir string) (*Catalog, error) {
 // Lookup retrieves the localized message for the given error code and locale.
 // It implements a fallback chain: exact locale → language prefix → "en".
 //
-// For example, Lookup("CB_NOT_FOUND", "zh-CN") tries:
+// For example, Lookup("SOLUM_NOT_FOUND", "zh-CN") tries:
 //  1. zh-CN/messages.json
 //  2. zh/messages.json
 //  3. en/messages.json

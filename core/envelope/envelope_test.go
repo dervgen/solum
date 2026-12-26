@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
-	"net"
 	"path/filepath"
 	"testing"
 )
@@ -63,25 +62,5 @@ func TestSealOpenRotateAndKeyHelpers(t *testing.T) {
 	envKey, src, err := ResolveMasterKey(hex.EncodeToString(k2), keyPath, false)
 	if err != nil || src != KeySourceEnv || !bytes.Equal(envKey, k2) {
 		t.Fatalf("ResolveMasterKey env mismatch: src=%q err=%v", src, err)
-	}
-}
-
-func TestSafeHTTPAndIPGuards(t *testing.T) {
-	for _, blocked := range []string{"127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.2", "fd00:ec2::254", "0.0.0.1"} {
-		if !IsDisallowedDialIP(net.ParseIP(blocked)) {
-			t.Fatalf("expected %s blocked by IsDisallowedDialIP", blocked)
-		}
-	}
-	if !IsDisallowedDialIP(nil) || !IsMetadataOrSpecialIP(nil) {
-		t.Fatal("nil IP must be blocked")
-	}
-	if IsDisallowedDialIP(net.ParseIP("140.82.121.6")) {
-		t.Fatal("public IP must remain allowed")
-	}
-	client := NewSafeHTTPClient(0)
-	resp, err := client.Get("http://127.0.0.1:1/test")
-	if err == nil {
-		_ = resp.Body.Close()
-		t.Fatal("expected NewSafeHTTPClient to refuse loopback dial")
 	}
 }

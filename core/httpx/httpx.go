@@ -1,5 +1,5 @@
 // Package httpx provides small, zero-dependency HTTP subpath, route-prefix,
-// and JSON response helpers shared across graft server packages.
+// and JSON response helpers shared across Go HTTP services.
 package httpx
 
 import (
@@ -75,31 +75,6 @@ func WriteJSON(w http.ResponseWriter, status int, payload any) {
 	if err := json.NewEncoder(w).Encode(payload); err != nil {
 		return
 	}
-}
-
-// WriteErrorJSON writes the control-plane error envelope {"code": code, "error": code, "message": msg}.
-func WriteErrorJSON(w http.ResponseWriter, status int, code, msg string) {
-	if code == "" {
-		code = ErrorCodeForStatus(status)
-	}
-	WriteJSON(w, status, map[string]any{
-		"code":    code,
-		"error":   code,
-		"message": msg,
-	})
-}
-
-// WriteMessageErrorJSON writes the provisioner error envelope {"code": code, "error": msg, "message": msg},
-// preserving backward compatibility for callers that display the "error" string directly.
-func WriteMessageErrorJSON(w http.ResponseWriter, status int, code, msg string) {
-	if code == "" {
-		code = ErrorCodeForStatus(status)
-	}
-	WriteJSON(w, status, map[string]any{
-		"code":    code,
-		"error":   msg,
-		"message": msg,
-	})
 }
 
 // ErrorCodeForStatus maps an HTTP error status code to a stable snake_case envelope code.

@@ -78,12 +78,27 @@ func DefaultStaticExtensions() []string {
 
 // IsPublicStaticCORSPath reports whether reqPath is a static asset path that may
 // bypass strict API CORS origin rejection (e.g. Vite crossorigin script/CSS tags).
+// Dot-segments are canonicalized to prevent path-traversal bypass.
 func IsPublicStaticCORSPath(reqPath string, extraPrefixes ...string) bool {
-	if strings.HasPrefix(reqPath, "/assets/") {
+	trimmed := strings.TrimSpace(reqPath)
+	if trimmed == "" {
+		return false
+	}
+	hadTrailingSlash := strings.HasSuffix(trimmed, "/")
+	cleanPath := path.Clean("/" + strings.TrimPrefix(strings.ReplaceAll(trimmed, "\\", "/"), "/"))
+	if hadTrailingSlash && cleanPath != "/" {
+		cleanPath += "/"
+	}
+	if cleanPath == "/assets" || strings.HasPrefix(cleanPath, "/assets/") {
 		return true
 	}
 	for _, p := range extraPrefixes {
-		if p != "" && strings.HasPrefix(reqPath, p) {
+		if p == "" {
+			continue
+		}
+		cleanPrefix := path.Clean("/" + strings.TrimPrefix(strings.ReplaceAll(p, "\\", "/"), "/"))
+		trimmedPrefix := strings.TrimSuffix(cleanPrefix, "/")
+		if cleanPath == trimmedPrefix || strings.HasPrefix(cleanPath, trimmedPrefix+"/") {
 			return true
 		}
 	}
