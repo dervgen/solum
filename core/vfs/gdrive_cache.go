@@ -133,7 +133,7 @@ func (g *GDrive) doAuthedJSON(ctx context.Context, method, fullURL string, body 
 		}
 		resp, err := g.client.Do(req) //nolint:gosec // fullURL derived from validated GDrive BaseURL
 		if err != nil {
-			lastErr = fmt.Errorf("gdrive call %s: %w", method, err)
+			lastErr = fmt.Errorf("gdrive call %s: %w", method, redactTransportErr(err))
 			if attempt < gdriveMaxRetryAttempts && ctx.Err() == nil {
 				if waitErr := waitRetry(ctx, g.retryDelay(attempt, "")); waitErr != nil {
 					return waitErr
@@ -154,7 +154,7 @@ func (g *GDrive) doAuthedJSON(ctx context.Context, method, fullURL string, body 
 				continue
 			}
 			rawStr := strings.TrimSpace(string(raw))
-			lastErr = mapHTTPStatusError("gdrive "+strings.ToLower(method), fullURL, resp.StatusCode, rawStr)
+			lastErr = mapHTTPStatusError("gdrive "+strings.ToLower(method), RedactURL(fullURL), resp.StatusCode, rawStr)
 			if attempt < gdriveMaxRetryAttempts && isRetryableGDriveStatus(resp.StatusCode, rawStr) {
 				if waitErr := waitRetry(ctx, g.retryDelay(attempt, resp.Header.Get("Retry-After"))); waitErr != nil {
 					return waitErr

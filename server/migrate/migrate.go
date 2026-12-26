@@ -171,7 +171,15 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("migrate: acquire connection: %w", err)
 	}
-	defer conn.Release()
+	poisoned := false
+	defer func() {
+		if poisoned {
+			closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_ = conn.Conn().Close(closeCtx)
+			cancel()
+		}
+		conn.Release()
+	}()
 
 	lockTimeout := resolveLockTimeout(cfg.LockTimeout)
 	if lockTimeout > 0 {
@@ -180,12 +188,15 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			ms = 1
 		}
 		if _, setErr := conn.Exec(ctx, "SELECT set_config('lock_timeout', $1, false)", fmt.Sprintf("%dms", ms)); setErr != nil {
+			poisoned = true
 			return nil, fmt.Errorf("migrate: set lock_timeout: %w", setErr)
 		}
 		defer func() {
-			resetCtx := context.WithoutCancel(ctx)
+			resetCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
 			if _, resetErr := conn.Exec(resetCtx, "RESET lock_timeout"); resetErr != nil {
-				slog.Warn("migrate failed to reset lock_timeout", "error", resetErr)
+				poisoned = true
+				slog.Warn("migrate failed to reset lock_timeout; discarding pooled connection", "error", resetErr)
 			}
 		}()
 	}
@@ -198,12 +209,15 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	}
 
 	if _, lockErr := conn.Exec(lockCtx, "SELECT pg_advisory_lock($1)", lockID); lockErr != nil {
+		poisoned = true
 		return nil, fmt.Errorf("migrate: acquire advisory lock %d: %w", lockID, lockErr)
 	}
 	defer func() {
-		unlockCtx := context.WithoutCancel(ctx)
+		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
 		if _, unlockErr := conn.Exec(unlockCtx, "SELECT pg_advisory_unlock($1)", lockID); unlockErr != nil {
-			slog.Warn("migrate failed to release advisory lock", "lock_id", lockID, "error", unlockErr)
+			poisoned = true
+			slog.Warn("migrate failed to release advisory lock; discarding pooled connection", "lock_id", lockID, "error", unlockErr)
 		}
 	}()
 

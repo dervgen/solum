@@ -49,10 +49,24 @@ func RedactURL(raw string) string {
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
-		if idx := strings.IndexAny(trimmed, "?#"); idx >= 0 {
-			return trimmed[:idx]
+		sanitized := trimmed
+		if idx := strings.IndexAny(sanitized, "?#"); idx >= 0 {
+			sanitized = sanitized[:idx]
 		}
-		return trimmed
+		if schemeIdx := strings.Index(sanitized, "://"); schemeIdx >= 0 {
+			rest := sanitized[schemeIdx+3:]
+			slashIdx := strings.IndexByte(rest, '/')
+			authority := rest
+			tail := ""
+			if slashIdx >= 0 {
+				authority = rest[:slashIdx]
+				tail = rest[slashIdx:]
+			}
+			if atIdx := strings.LastIndexByte(authority, '@'); atIdx >= 0 {
+				sanitized = sanitized[:schemeIdx+3] + authority[atIdx+1:] + tail
+			}
+		}
+		return sanitized
 	}
 	parsed.User = nil
 	parsed.RawQuery = ""
