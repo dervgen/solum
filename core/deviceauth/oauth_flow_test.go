@@ -34,8 +34,8 @@ func TestDeviceAuth_FlowAndCache(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(DeviceAuthorization{
 				DeviceCode:              "dev-code-123",
 				UserCode:                "ABCD-EFGH",
-				VerificationURI:         "https://passport.dervgen.com/device",
-				VerificationURIComplete: "https://passport.dervgen.com/device?user_code=ABCD-EFGH",
+				VerificationURI:         "https://idp.example.com/device",
+				VerificationURIComplete: "https://idp.example.com/device?user_code=ABCD-EFGH",
 				ExpiresIn:               600,
 				Interval:                1,
 			})

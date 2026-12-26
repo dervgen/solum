@@ -33,7 +33,7 @@ type RouterAssertOptions struct {
 	MissingAssetPath  string // Default: "/assets/__smoke_missing__.js" -> MUST return 404 non-HTML
 	MissingFilePath   string // Default: "/config.yaml" -> MUST return 404 non-HTML
 	APIPath           string // Default: "/api" -> MUST return 404 JSON
-	ForeignOrigin     string // Default: "https://passport.dervgen.com"
+	ForeignOrigin     string // Default: "https://foreign.example.com"
 }
 
 var htmlRefPattern = regexp.MustCompile(`(?:src|href)=["']([^"']+)["']`)
@@ -154,7 +154,7 @@ func AssertSPARouterContract(t testing.TB, opts RouterAssertOptions) {
 		opts.APIPath = "/api"
 	}
 	if opts.ForeignOrigin == "" {
-		opts.ForeignOrigin = "https://passport.dervgen.com"
+		opts.ForeignOrigin = "https://foreign.example.com"
 	}
 
 	// GET / -> 200, HTML, Cache-Control no-cache, nosniff, strong ETag + 304 conditional check.
