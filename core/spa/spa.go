@@ -48,6 +48,7 @@ type Options struct {
 	StaticExtensions        []string                     // Extra dotted extensions beyond DefaultStaticExtensions()
 	ExtraPublicCORSPrefixes []string                     // Additional static prefixes beyond "/assets/"
 	DisableETag             bool
+	OnDisabledFallback      bool // When true, Gin/HTTP adapters mount API-only JSON 404 fallback even when distFS lacks index.html
 }
 
 var defaultAPIPrefixes = []string{
@@ -152,6 +153,16 @@ func NewHandler(distFS fs.FS, opts Options) (*Handler, error) {
 	}
 
 	rawIndex, err := fs.ReadFile(sub, "index.html")
+	if err != nil && errors.Is(err, fs.ErrNotExist) && resolved.DistSubdir == "" {
+		// Auto-unwrap standard "dist/" subdirectory when embed.FS contains dist/index.html.
+		if distSub, subErr := fs.Sub(distFS, "dist"); subErr == nil {
+			if distIndex, readErr := fs.ReadFile(distSub, "index.html"); readErr == nil {
+				sub = distSub
+				rawIndex = distIndex
+				err = nil
+			}
+		}
+	}
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return h, nil
@@ -184,8 +195,12 @@ func (h *Handler) HasValidDist() bool {
 	return h.hasValidDist
 }
 
-// IsStaticAssetPath reports whether cleanPath ends with a known static asset extension.
+// IsStaticAssetPath reports whether cleanPath ends with a known static asset
+// extension or targets a reserved static directory (/assets/, /static/).
 func (h *Handler) IsStaticAssetPath(cleanPath string) bool {
+	if strings.HasPrefix(cleanPath, "/assets/") || strings.HasPrefix(cleanPath, "/static/") {
+		return true
+	}
 	ext := strings.ToLower(path.Ext(cleanPath))
 	return ext != "" && h.exts[ext]
 }
@@ -238,8 +253,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) serveStatic(w http.ResponseWriter, r *http.Request, rel string, asset cachedAsset) {
-	if strings.HasPrefix(rel, "assets/") {
+	if IsPublicStaticCORSPath("/"+rel, h.opts.ExtraPublicCORSPrefixes...) {
 		w.Header().Set("Cache-Control", h.opts.AssetCacheControl)
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD")
 	} else {
 		w.Header().Set("Cache-Control", h.opts.RootStaticCacheControl)
 	}
@@ -292,15 +309,12 @@ func (h *Handler) precacheAssets(sub fs.FS) {
 		if oErr != nil {
 			return nil
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		data, rErr := io.ReadAll(io.LimitReader(f, maxPreloadFileBytes+1))
 		if rErr != nil || len(data) > maxPreloadFileBytes {
 			return nil
 		}
-		ct := mime.TypeByExtension(strings.ToLower(path.Ext(p)))
-		if ct == "" {
-			ct = http.DetectContentType(data)
-		}
+		ct := resolveContentType(p, data)
 		var etag string
 		if !h.opts.DisableETag {
 			etag = computeETag(data)
@@ -370,6 +384,26 @@ func hasDotPathSegment(p string) bool {
 func computeETag(data []byte) string {
 	sum := sha256.Sum256(data)
 	return `"` + hex.EncodeToString(sum[:16]) + `"`
+}
+
+func resolveContentType(p string, data []byte) string {
+	ext := strings.ToLower(path.Ext(p))
+	switch ext {
+	case ".woff2":
+		return "font/woff2"
+	case ".woff":
+		return "font/woff"
+	case ".wasm":
+		return "application/wasm"
+	case ".mjs":
+		return "text/javascript; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	}
+	if ct := mime.TypeByExtension(ext); ct != "" {
+		return ct
+	}
+	return http.DetectContentType(data)
 }
 
 func etagMatches(ifNoneMatch, etag string) bool {

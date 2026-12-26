@@ -14,7 +14,7 @@ func TestHealthHandlerHTTP(t *testing.T) {
 		return Check{Status: StatusUp}
 	}))
 	h.AddChecker("cache", CheckerFunc(func(_ context.Context) Check {
-		return Check{Status: StatusUp}
+		return Check{Status: Status("degraded"), Message: "optional cache unavailable"}
 	}))
 
 	mux := http.NewServeMux()
@@ -24,7 +24,7 @@ func TestHealthHandlerHTTP(t *testing.T) {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, http.NoBody))
 		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: expected 200, got %d", path, rec.Code)
+			t.Fatalf("%s: expected 200 (degraded optional checker stays ready), got %d", path, rec.Code)
 		}
 	}
 

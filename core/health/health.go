@@ -115,7 +115,7 @@ func (h *Handler) Evaluate(ctx context.Context) (int, Response) {
 	overall := StatusUp
 	httpCode := http.StatusOK
 	for _, r := range results {
-		if r.Status != StatusUp {
+		if r.Status == StatusDown {
 			overall = StatusDown
 			httpCode = http.StatusServiceUnavailable
 			break
@@ -139,6 +139,14 @@ func runSingleCheck(parent context.Context, name string, c Checker, timeout time
 			}
 		}
 	}()
+	if c == nil {
+		return Check{
+			Name:     name,
+			Status:   StatusDown,
+			Message:  "checker is nil",
+			Duration: time.Since(start),
+		}
+	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
