@@ -99,6 +99,12 @@ func MountGinSPA(r *gin.Engine, distFS fs.FS, opts spa.Options) bool {
 	if err != nil {
 		return false
 	}
+	if !h.HasValidDist() {
+		if opts.OnDisabledFallback {
+			MountSPA(r, h)
+		}
+		return false
+	}
 	MountSPA(r, h)
 	return true
 }
