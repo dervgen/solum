@@ -2,6 +2,7 @@ package vfs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -39,12 +40,48 @@ type HTTP struct {
 	baseURL string
 }
 
+// RedactURL strips query strings, fragments, and embedded userinfo from a URL
+// before including it in logs or error chains so presigned credentials never leak.
+func RedactURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		if idx := strings.IndexAny(trimmed, "?#"); idx >= 0 {
+			return trimmed[:idx]
+		}
+		return trimmed
+	}
+	parsed.User = nil
+	parsed.RawQuery = ""
+	parsed.ForceQuery = false
+	parsed.Fragment = ""
+	return parsed.String()
+}
+
+func redactTransportErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var uErr *url.Error
+	if errors.As(err, &uErr) {
+		return &url.Error{
+			Op:  uErr.Op,
+			URL: RedactURL(uErr.URL),
+			Err: redactTransportErr(uErr.Err),
+		}
+	}
+	return err
+}
+
 // NewHTTP constructs an HTTP FS backed by the given base URL and HTTP client.
 func NewHTTP(baseURL string, client *http.Client) (*HTTP, error) {
 	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	parsed, err := url.Parse(trimmed)
 	if err != nil || (parsed.Scheme != schemeHTTP && parsed.Scheme != schemeHTTPS) || parsed.Host == "" {
-		return nil, fmt.Errorf("http vfs url %q: %w", baseURL, ErrUnsupportedScheme)
+		return nil, fmt.Errorf("http vfs url %q: %w", RedactURL(baseURL), ErrUnsupportedScheme)
 	}
 	if client == nil {
 		client = newDefaultStreamingHTTPClient()
@@ -68,7 +105,7 @@ func (h *HTTP) Open(ctx context.Context, relPath string) (io.ReadCloser, FileInf
 	}
 	resp, err := h.client.Do(req) //nolint:gosec // target URL is validated in NewHTTP and relPath via CleanPath
 	if err != nil {
-		return nil, FileInfo{}, fmt.Errorf("http open %q: %w", target, err)
+		return nil, FileInfo{}, fmt.Errorf("http open %q: %w", RedactURL(target), redactTransportErr(err))
 	}
 	if resp.StatusCode >= 300 {
 		msg := readBoundedErrorBody(resp.Body)
@@ -114,7 +151,7 @@ func (h *HTTP) OpenRangeWithOptions(
 	}
 	resp, err := h.client.Do(req) //nolint:gosec // target URL is validated in NewHTTP and relPath via CleanPath
 	if err != nil {
-		return nil, FileInfo{}, fmt.Errorf("http open range %q: %w", target, err)
+		return nil, FileInfo{}, fmt.Errorf("http open range %q: %w", RedactURL(target), redactTransportErr(err))
 	}
 	info := FileInfo{
 		ModTime:     parseHTTPModTime(resp.Header.Get(headerLastModified)),
@@ -161,7 +198,7 @@ func (h *HTTP) Put(ctx context.Context, relPath string, r io.Reader, opts *PutOp
 	}
 	resp, err := h.client.Do(req) //nolint:gosec // target URL is validated in NewHTTP and relPath via CleanPath
 	if err != nil {
-		return FileInfo{}, fmt.Errorf("http put %q: %w", target, err)
+		return FileInfo{}, fmt.Errorf("http put %q: %w", RedactURL(target), redactTransportErr(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
@@ -193,7 +230,7 @@ func (h *HTTP) Stat(ctx context.Context, relPath string) (FileInfo, error) {
 	}
 	resp, err := h.client.Do(req) //nolint:gosec // target URL is validated in NewHTTP and relPath via CleanPath
 	if err != nil {
-		return FileInfo{}, fmt.Errorf("http stat %q: %w", target, err)
+		return FileInfo{}, fmt.Errorf("http stat %q: %w", RedactURL(target), redactTransportErr(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
@@ -234,7 +271,7 @@ func (h *HTTP) Delete(ctx context.Context, relPath string) error {
 	}
 	resp, err := h.client.Do(req) //nolint:gosec // target URL is validated in NewHTTP and relPath via CleanPath
 	if err != nil {
-		return fmt.Errorf("http delete %q: %w", target, err)
+		return fmt.Errorf("http delete %q: %w", RedactURL(target), redactTransportErr(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {

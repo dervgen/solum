@@ -19,19 +19,38 @@ import (
 
 // Local implements FS backed by a local filesystem directory confined via a cached os.Root.
 type Local struct {
-	root    *os.Root
-	absRoot string
-	rootMu  sync.RWMutex
-	closed  bool
+	root     *os.Root
+	absRoot  string
+	rootMu   sync.RWMutex
+	closed   bool
+	readOnly bool
 }
 
-// NewLocal constructs a Local FS rooted at rootDir, creating the directory if needed.
+// NewLocal constructs a Local FS rooted at rootDir, creating the directory only if it does not yet exist.
 func NewLocal(rootDir string) (*Local, error) {
+	return newLocal(rootDir, false)
+}
+
+// NewLocalReadOnly constructs a read-only Local FS rooted at an existing rootDir
+// without calling os.MkdirAll and rejecting Put/Delete operations with ErrPermission.
+func NewLocalReadOnly(rootDir string) (*Local, error) {
+	return newLocal(rootDir, true)
+}
+
+func newLocal(rootDir string, readOnly bool) (*Local, error) {
 	if strings.TrimSpace(rootDir) == "" {
 		return nil, fmt.Errorf("local vfs: %w", ErrInvalidPath)
 	}
-	if err := os.MkdirAll(rootDir, 0o750); err != nil {
-		return nil, fmt.Errorf("local vfs mkdir root: %w", err)
+	if _, statErr := os.Stat(rootDir); statErr != nil {
+		if !errors.Is(statErr, fs.ErrNotExist) {
+			return nil, fmt.Errorf("local vfs stat root: %w", statErr)
+		}
+		if readOnly {
+			return nil, fmt.Errorf("local vfs root %q: %w", rootDir, ErrNotFound)
+		}
+		if err := os.MkdirAll(rootDir, 0o750); err != nil {
+			return nil, fmt.Errorf("local vfs mkdir root: %w", err)
+		}
 	}
 	abs, err := filepath.Abs(rootDir)
 	if err != nil {
@@ -43,8 +62,9 @@ func NewLocal(rootDir string) (*Local, error) {
 		return nil, fmt.Errorf("local open root %q: %w", cleanAbs, err)
 	}
 	loc := &Local{
-		root:    root,
-		absRoot: cleanAbs,
+		root:     root,
+		absRoot:  cleanAbs,
+		readOnly: readOnly,
 	}
 	runtime.AddCleanup(loc, func(r *os.Root) {
 		if r != nil {
@@ -195,6 +215,9 @@ func createRootTempFile(root *os.Root, parentDir string) (*os.File, string, erro
 
 // Put writes data from r atomically into the target relative path under Local root.
 func (l *Local) Put(ctx context.Context, relPath string, r io.Reader, opts *PutOptions) (FileInfo, error) {
+	if l.readOnly {
+		return FileInfo{}, fmt.Errorf("local put %q: read-only filesystem: %w", relPath, ErrPermission)
+	}
 	if err := ctx.Err(); err != nil {
 		return FileInfo{}, fmt.Errorf("local put context: %w", err)
 	}
@@ -240,6 +263,10 @@ func (l *Local) Put(ctx context.Context, relPath string, r io.Reader, opts *PutO
 	if chmodErr := tmpFile.Chmod(0o600); chmodErr != nil {
 		_ = tmpFile.Close()
 		return FileInfo{}, fmt.Errorf("local put chmod %q: %w", cleaned, chmodErr)
+	}
+	if syncErr := tmpFile.Sync(); syncErr != nil {
+		_ = tmpFile.Close()
+		return FileInfo{}, fmt.Errorf("local put sync %q: %w", cleaned, syncErr)
 	}
 	if closeErr := tmpFile.Close(); closeErr != nil {
 		return FileInfo{}, fmt.Errorf("local put close %q: %w", cleaned, closeErr)
@@ -364,6 +391,9 @@ func (l *Local) List(ctx context.Context, prefix string) ([]FileInfo, error) {
 
 // Delete removes a file relative to the Local root directory.
 func (l *Local) Delete(ctx context.Context, relPath string) error {
+	if l.readOnly {
+		return fmt.Errorf("local delete %q: read-only filesystem: %w", relPath, ErrPermission)
+	}
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("local delete context: %w", err)
 	}

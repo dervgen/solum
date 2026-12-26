@@ -1,11 +1,13 @@
 package vfs
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,44 +19,52 @@ import (
 )
 
 const (
-	defaultS3Region     = "us-east-1"
-	s3UnsignedPayload   = "UNSIGNED-PAYLOAD"
-	s3EmptyPayloadHash  = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-	s3ServiceName       = "s3"
-	s3SigV4Algorithm    = "AWS4-HMAC-SHA256"
-	s3HeaderAmzDate     = "X-Amz-Date"
-	s3HeaderAmzSHA256   = "X-Amz-Content-Sha256"
-	s3HeaderHost        = "Host"
-	s3AmzDateFormat     = "20060102T150405Z"
-	s3AmzDateStampFmt   = "20060102"
-	s3MaxListReadLimit  = 16 << 20
-	schemeS3Prefix      = "s3://"
-	listType2QueryKey   = "list-type"
-	listType2QueryValue = "2"
+	defaultS3Region             = "us-east-1"
+	s3UnsignedPayload           = "UNSIGNED-PAYLOAD"
+	s3EmptyPayloadHash          = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	s3ServiceName               = "s3"
+	s3SigV4Algorithm            = "AWS4-HMAC-SHA256"
+	s3HeaderAmzDate             = "X-Amz-Date"
+	s3HeaderAmzSHA256           = "X-Amz-Content-Sha256"
+	s3HeaderHost                = "Host"
+	s3AmzDateFormat             = "20060102T150405Z"
+	s3AmzDateStampFmt           = "20060102"
+	s3MaxListReadLimit          = 16 << 20
+	s3DefaultMultipartThreshold = int64(5) << 30 // 5 GiB single-PUT S3 limit
+	s3DefaultMultipartPartSize  = int64(64) << 20
+	s3MaxMultipartParts         = 10000
+	s3SinglePassHashLimit       = int64(16) << 20
+	schemeS3Prefix              = "s3://"
+	listType2QueryKey           = "list-type"
+	listType2QueryValue         = "2"
 )
 
 // S3Config configures an S3, MinIO, or COS-compatible VFS backend.
 type S3Config struct {
-	HTTPClient      *http.Client
-	Endpoint        string
-	Bucket          string
-	Prefix          string
-	Region          string
-	AccessKeyID     string
-	SecretAccessKey string
-	PathStyle       bool
+	HTTPClient         *http.Client
+	Endpoint           string
+	Bucket             string
+	Prefix             string
+	Region             string
+	AccessKeyID        string
+	SecretAccessKey    string
+	MultipartThreshold int64
+	MultipartPartSize  int64
+	PathStyle          bool
 }
 
 // S3 implements FS against an S3-compatible object store with pure-Go SigV4 signing.
 type S3 struct {
-	client          *http.Client
-	endpointURL     *url.URL
-	bucket          string
-	prefix          string
-	region          string
-	accessKeyID     string
-	secretAccessKey string
-	pathStyle       bool
+	client             *http.Client
+	endpointURL        *url.URL
+	bucket             string
+	prefix             string
+	region             string
+	accessKeyID        string
+	secretAccessKey    string
+	multipartThreshold int64
+	multipartPartSize  int64
+	pathStyle          bool
 }
 
 // NewS3 constructs a new S3 VFS backend.
@@ -86,15 +96,25 @@ func NewS3(cfg S3Config) (*S3, error) {
 	if client == nil {
 		client = newDefaultStreamingHTTPClient()
 	}
+	multipartThreshold := cfg.MultipartThreshold
+	if multipartThreshold <= 0 {
+		multipartThreshold = s3DefaultMultipartThreshold
+	}
+	multipartPartSize := cfg.MultipartPartSize
+	if multipartPartSize <= 0 {
+		multipartPartSize = s3DefaultMultipartPartSize
+	}
 	return &S3{
-		client:          client,
-		endpointURL:     parsed,
-		bucket:          bucket,
-		prefix:          prefix,
-		region:          region,
-		accessKeyID:     cfg.AccessKeyID,
-		secretAccessKey: cfg.SecretAccessKey,
-		pathStyle:       cfg.PathStyle,
+		client:             client,
+		endpointURL:        parsed,
+		bucket:             bucket,
+		prefix:             prefix,
+		region:             region,
+		accessKeyID:        cfg.AccessKeyID,
+		secretAccessKey:    cfg.SecretAccessKey,
+		multipartThreshold: multipartThreshold,
+		multipartPartSize:  multipartPartSize,
+		pathStyle:          cfg.PathStyle,
 	}, nil
 }
 
@@ -177,7 +197,7 @@ func (s *S3) Open(ctx context.Context, relPath string) (io.ReadCloser, FileInfo,
 	s.signRequest(req, hostHeader, s3EmptyPayloadHash, time.Now().UTC())
 	resp, err := s.client.Do(req) //nolint:gosec // target derived from validated S3Config endpoint and CleanPath
 	if err != nil {
-		return nil, FileInfo{}, fmt.Errorf("s3 open %q: %w", key, err)
+		return nil, FileInfo{}, fmt.Errorf("s3 open %q: %w", key, redactTransportErr(err))
 	}
 	if resp.StatusCode >= 300 {
 		msg := readBoundedErrorBody(resp.Body)
@@ -227,7 +247,7 @@ func (s *S3) OpenRangeWithOptions(
 	s.signRequest(req, hostHeader, s3EmptyPayloadHash, time.Now().UTC())
 	resp, err := s.client.Do(req) //nolint:gosec // target derived from validated S3Config endpoint and CleanPath
 	if err != nil {
-		return nil, FileInfo{}, fmt.Errorf("s3 open range %q: %w", key, err)
+		return nil, FileInfo{}, fmt.Errorf("s3 open range %q: %w", key, redactTransportErr(err))
 	}
 	info := FileInfo{
 		ModTime:     parseHTTPModTime(resp.Header.Get(headerLastModified)),
@@ -243,6 +263,8 @@ func (s *S3) OpenRangeWithOptions(
 }
 
 // Put uploads an object to S3/MinIO using AWS SigV4 when credentials are configured.
+// Objects at or above MultipartThreshold (default 5 GiB) or unknown-length streams
+// exceeding one multipart part automatically stream via S3 Multipart Upload in a single pass.
 func (s *S3) Put(ctx context.Context, relPath string, r io.Reader, opts *PutOptions) (FileInfo, error) {
 	if r == nil {
 		return FileInfo{}, fmt.Errorf("s3 put %q: nil reader", relPath)
@@ -255,47 +277,115 @@ func (s *S3) Put(ctx context.Context, relPath string, r io.Reader, opts *PutOpti
 	if cleanErr != nil {
 		return FileInfo{}, cleanErr
 	}
-	payloadHash := s3UnsignedPayload
-	var seekerLen int64 = -1
-	if rs, ok := r.(io.ReadSeeker); ok {
-		startOffset, posErr := rs.Seek(0, io.SeekCurrent)
-		if posErr != nil {
-			return FileInfo{}, fmt.Errorf("s3 seek payload %q: %w", cleaned, posErr)
-		}
-		h := sha256.New()
-		n, copyErr := io.Copy(h, rs)
-		if copyErr != nil {
-			return FileInfo{}, fmt.Errorf("s3 hash payload %q: %w", cleaned, copyErr)
-		}
-		if _, seekErr := rs.Seek(startOffset, io.SeekStart); seekErr != nil {
-			return FileInfo{}, fmt.Errorf("s3 rewind payload %q: %w", cleaned, seekErr)
-		}
-		payloadHash = hex.EncodeToString(h.Sum(nil))
-		seekerLen = n
-	}
 
-	target, hostHeader := s.buildURL(key, nil)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, r)
-	if err != nil {
-		return FileInfo{}, fmt.Errorf("s3 put request: %w", err)
-	}
 	contentType := mimeOctetStream
-	var contentLen int64 = -1
+	var knownLen int64 = -1
 	if opts != nil {
 		if opts.ContentType != "" {
 			contentType = opts.ContentType
 		}
 		if opts.ContentLength > 0 {
-			contentLen = opts.ContentLength
+			knownLen = opts.ContentLength
 		}
 	}
-	if contentLen < 0 {
-		switch {
-		case req.ContentLength > 0:
-			contentLen = req.ContentLength
-		case seekerLen >= 0:
-			contentLen = seekerLen
+
+	var isSeeker bool
+	if rs, ok := r.(io.ReadSeeker); ok {
+		isSeeker = true
+		if knownLen < 0 {
+			cur, curErr := rs.Seek(0, io.SeekCurrent)
+			if curErr != nil {
+				return FileInfo{}, fmt.Errorf("s3 seek payload %q: %w", cleaned, curErr)
+			}
+			end, endErr := rs.Seek(0, io.SeekEnd)
+			if endErr != nil {
+				return FileInfo{}, fmt.Errorf("s3 seek end payload %q: %w", cleaned, endErr)
+			}
+			if _, rewErr := rs.Seek(cur, io.SeekStart); rewErr != nil {
+				return FileInfo{}, fmt.Errorf("s3 rewind payload %q: %w", cleaned, rewErr)
+			}
+			if end >= cur {
+				knownLen = end - cur
+			}
 		}
+	}
+
+	threshold := s.multipartThreshold
+	if threshold <= 0 {
+		threshold = s3DefaultMultipartThreshold
+	}
+	partSize := s.multipartPartSize
+	if partSize <= 0 {
+		partSize = s3DefaultMultipartPartSize
+	}
+
+	// Known size >= multipart threshold: stream directly via S3 Multipart Upload (single pass).
+	if knownLen >= threshold {
+		return s.putMultipart(ctx, key, cleaned, contentType, nil, r, partSize)
+	}
+
+	// Unknown-length stream: read up to one part (capped at threshold) to decide single PUT vs multipart.
+	if knownLen < 0 {
+		probeSize := partSize
+		if threshold < probeSize {
+			probeSize = threshold
+		}
+		buf := make([]byte, probeSize)
+		n, readErr := io.ReadFull(r, buf)
+		switch {
+		case readErr == nil:
+			// Filled probe buffer; peek 1 byte to know whether stream continues.
+			var extra [1]byte
+			en, extraErr := r.Read(extra[:])
+			if en == 0 && (extraErr == io.EOF || extraErr == nil) {
+				if int64(n) >= threshold {
+					return s.putMultipart(ctx, key, cleaned, contentType, buf[:n], bytes.NewReader(nil), partSize)
+				}
+				sum := sha256.Sum256(buf[:n])
+				return s.putSingle(ctx, key, cleaned, contentType, bytes.NewReader(buf[:n]), int64(n), hex.EncodeToString(sum[:]))
+			}
+			if extraErr != nil && extraErr != io.EOF {
+				return FileInfo{}, fmt.Errorf("s3 put read %q: %w", cleaned, extraErr)
+			}
+			tail := io.MultiReader(bytes.NewReader(extra[:en]), r)
+			return s.putMultipart(ctx, key, cleaned, contentType, buf[:n], tail, partSize)
+		case errors.Is(readErr, io.EOF), errors.Is(readErr, io.ErrUnexpectedEOF):
+			if n == 0 {
+				return s.putSingle(ctx, key, cleaned, contentType, http.NoBody, 0, s3EmptyPayloadHash)
+			}
+			sum := sha256.Sum256(buf[:n])
+			return s.putSingle(ctx, key, cleaned, contentType, bytes.NewReader(buf[:n]), int64(n), hex.EncodeToString(sum[:]))
+		default:
+			return FileInfo{}, fmt.Errorf("s3 put read %q: %w", cleaned, readErr)
+		}
+	}
+
+	// Known size < threshold: single PUT in one read pass.
+	if knownLen == 0 {
+		return s.putSingle(ctx, key, cleaned, contentType, http.NoBody, 0, s3EmptyPayloadHash)
+	}
+	if isSeeker && knownLen <= s3SinglePassHashLimit {
+		buf := make([]byte, knownLen)
+		if _, readErr := io.ReadFull(r, buf); readErr != nil {
+			return FileInfo{}, fmt.Errorf("s3 put read payload %q: %w", cleaned, readErr)
+		}
+		sum := sha256.Sum256(buf)
+		return s.putSingle(ctx, key, cleaned, contentType, bytes.NewReader(buf), knownLen, hex.EncodeToString(sum[:]))
+	}
+	return s.putSingle(ctx, key, cleaned, contentType, r, knownLen, s3UnsignedPayload)
+}
+
+func (s *S3) putSingle(
+	ctx context.Context,
+	key, cleaned, contentType string,
+	body io.Reader,
+	contentLen int64,
+	payloadHash string,
+) (FileInfo, error) {
+	target, hostHeader := s.buildURL(key, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, body)
+	if err != nil {
+		return FileInfo{}, fmt.Errorf("s3 put request: %w", err)
 	}
 	req.Header.Set(headerContentType, contentType)
 	if contentLen >= 0 {
@@ -307,7 +397,7 @@ func (s *S3) Put(ctx context.Context, relPath string, r io.Reader, opts *PutOpti
 	s.signRequest(req, hostHeader, payloadHash, time.Now().UTC())
 	resp, err := s.client.Do(req) //nolint:gosec // target derived from validated S3Config endpoint and CleanPath
 	if err != nil {
-		return FileInfo{}, fmt.Errorf("s3 put %q: %w", key, err)
+		return FileInfo{}, fmt.Errorf("s3 put %q: %w", key, redactTransportErr(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
@@ -324,6 +414,227 @@ func (s *S3) Put(ctx context.Context, relPath string, r io.Reader, opts *PutOpti
 		info.Size = contentLen
 	}
 	return info, nil
+}
+
+type s3InitiateMultipartResult struct {
+	UploadID string `xml:"UploadId"`
+}
+
+type s3CompletedPart struct {
+	ETag       string `xml:"ETag"`
+	PartNumber int    `xml:"PartNumber"`
+}
+
+type s3CompleteMultipartUpload struct {
+	XMLName xml.Name          `xml:"CompleteMultipartUpload"`
+	Parts   []s3CompletedPart `xml:"Part"`
+}
+
+type s3CompleteMultipartResult struct {
+	ETag string `xml:"ETag"`
+}
+
+func (s *S3) putMultipart(
+	ctx context.Context,
+	key, cleaned, contentType string,
+	firstPart []byte,
+	rest io.Reader,
+	partSize int64,
+) (FileInfo, error) {
+	uploadID, err := s.initiateMultipartUpload(ctx, key, cleaned, contentType)
+	if err != nil {
+		return FileInfo{}, err
+	}
+	completed := false
+	defer func() {
+		if !completed {
+			s.abortMultipartUpload(context.WithoutCancel(ctx), key, uploadID)
+		}
+	}()
+
+	var (
+		parts      []s3CompletedPart
+		totalBytes int64
+		partNum    int
+	)
+	uploadChunk := func(chunk []byte) error {
+		partNum++
+		if partNum > s3MaxMultipartParts {
+			return fmt.Errorf("s3 multipart %q exceeded max %d parts", cleaned, s3MaxMultipartParts)
+		}
+		etag, upErr := s.uploadMultipartPart(ctx, key, cleaned, uploadID, partNum, chunk)
+		if upErr != nil {
+			return upErr
+		}
+		parts = append(parts, s3CompletedPart{
+			PartNumber: partNum,
+			ETag:       etag,
+		})
+		totalBytes += int64(len(chunk))
+		return nil
+	}
+
+	if len(firstPart) > 0 {
+		if upErr := uploadChunk(firstPart); upErr != nil {
+			return FileInfo{}, upErr
+		}
+	}
+
+	buf := make([]byte, partSize)
+	for {
+		n, readErr := io.ReadFull(rest, buf)
+		if n > 0 {
+			if upErr := uploadChunk(buf[:n]); upErr != nil {
+				return FileInfo{}, upErr
+			}
+		}
+		if readErr == nil {
+			continue
+		}
+		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+			break
+		}
+		return FileInfo{}, fmt.Errorf("s3 multipart read %q: %w", cleaned, readErr)
+	}
+
+	if len(parts) == 0 {
+		return FileInfo{}, fmt.Errorf("s3 multipart %q: empty stream", cleaned)
+	}
+
+	finalETag, err := s.completeMultipartUpload(ctx, key, cleaned, uploadID, parts)
+	if err != nil {
+		return FileInfo{}, err
+	}
+	completed = true
+	return FileInfo{
+		ModTime:     time.Now().UTC(),
+		Path:        cleaned,
+		ETag:        finalETag,
+		ContentType: contentType,
+		Size:        totalBytes,
+	}, nil
+}
+
+func (s *S3) initiateMultipartUpload(ctx context.Context, key, cleaned, contentType string) (string, error) {
+	q := url.Values{}
+	q.Set("uploads", "")
+	target, hostHeader := s.buildURL(key, q)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, http.NoBody)
+	if err != nil {
+		return "", fmt.Errorf("s3 multipart init request: %w", err)
+	}
+	req.Header.Set(headerContentType, contentType)
+	s.signRequest(req, hostHeader, s3EmptyPayloadHash, time.Now().UTC())
+	resp, err := s.client.Do(req) //nolint:gosec // target derived from validated S3Config endpoint and CleanPath
+	if err != nil {
+		return "", fmt.Errorf("s3 multipart init %q: %w", key, redactTransportErr(err))
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, s3MaxListReadLimit))
+	_ = resp.Body.Close()
+	if readErr != nil {
+		return "", fmt.Errorf("s3 multipart init read: %w", readErr)
+	}
+	if resp.StatusCode >= 300 {
+		return "", mapHTTPStatusError("s3 multipart init", cleaned, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var parsed s3InitiateMultipartResult
+	if xmlErr := xml.Unmarshal(raw, &parsed); xmlErr != nil {
+		return "", fmt.Errorf("s3 multipart init parse xml: %w", xmlErr)
+	}
+	if strings.TrimSpace(parsed.UploadID) == "" {
+		return "", fmt.Errorf("s3 multipart init %q: empty UploadId", cleaned)
+	}
+	return parsed.UploadID, nil
+}
+
+func (s *S3) uploadMultipartPart(
+	ctx context.Context,
+	key, cleaned, uploadID string,
+	partNumber int,
+	data []byte,
+) (string, error) {
+	q := url.Values{}
+	q.Set("partNumber", strconv.Itoa(partNumber))
+	q.Set("uploadId", uploadID)
+	target, hostHeader := s.buildURL(key, q)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, bytes.NewReader(data))
+	if err != nil {
+		return "", fmt.Errorf("s3 multipart part %d request: %w", partNumber, err)
+	}
+	req.ContentLength = int64(len(data))
+	sum := sha256.Sum256(data)
+	s.signRequest(req, hostHeader, hex.EncodeToString(sum[:]), time.Now().UTC())
+	resp, err := s.client.Do(req) //nolint:gosec // target derived from validated S3Config endpoint and CleanPath
+	if err != nil {
+		return "", fmt.Errorf("s3 multipart part %d %q: %w", partNumber, key, redactTransportErr(err))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		msg := readBoundedErrorBody(resp.Body)
+		return "", mapHTTPStatusError(fmt.Sprintf("s3 multipart part %d", partNumber), cleaned, resp.StatusCode, msg)
+	}
+	etag := strings.TrimSpace(resp.Header.Get(headerETag))
+	if etag == "" {
+		return "", fmt.Errorf("s3 multipart part %d %q: missing ETag header", partNumber, cleaned)
+	}
+	return etag, nil
+}
+
+func (s *S3) completeMultipartUpload(
+	ctx context.Context,
+	key, cleaned, uploadID string,
+	parts []s3CompletedPart,
+) (string, error) {
+	payload, err := xml.Marshal(s3CompleteMultipartUpload{Parts: parts})
+	if err != nil {
+		return "", fmt.Errorf("s3 multipart complete marshal: %w", err)
+	}
+	q := url.Values{}
+	q.Set("uploadId", uploadID)
+	target, hostHeader := s.buildURL(key, q)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
+	if err != nil {
+		return "", fmt.Errorf("s3 multipart complete request: %w", err)
+	}
+	req.ContentLength = int64(len(payload))
+	req.Header.Set(headerContentType, "application/xml")
+	sum := sha256.Sum256(payload)
+	s.signRequest(req, hostHeader, hex.EncodeToString(sum[:]), time.Now().UTC())
+	resp, err := s.client.Do(req) //nolint:gosec // target derived from validated S3Config endpoint and CleanPath
+	if err != nil {
+		return "", fmt.Errorf("s3 multipart complete %q: %w", key, redactTransportErr(err))
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, s3MaxListReadLimit))
+	_ = resp.Body.Close()
+	if readErr != nil {
+		return "", fmt.Errorf("s3 multipart complete read: %w", readErr)
+	}
+	if resp.StatusCode >= 300 {
+		return "", mapHTTPStatusError("s3 multipart complete", cleaned, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var parsed s3CompleteMultipartResult
+	if len(raw) > 0 && xml.Unmarshal(raw, &parsed) == nil && parsed.ETag != "" {
+		return strings.Trim(parsed.ETag, "\""), nil
+	}
+	return strings.Trim(resp.Header.Get(headerETag), "\""), nil
+}
+
+func (s *S3) abortMultipartUpload(ctx context.Context, key, uploadID string) {
+	abortCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	q := url.Values{}
+	q.Set("uploadId", uploadID)
+	target, hostHeader := s.buildURL(key, q)
+	req, err := http.NewRequestWithContext(abortCtx, http.MethodDelete, target, http.NoBody)
+	if err != nil {
+		return
+	}
+	s.signRequest(req, hostHeader, s3EmptyPayloadHash, time.Now().UTC())
+	resp, err := s.client.Do(req) //nolint:gosec // target derived from validated S3Config endpoint
+	if err != nil {
+		return
+	}
+	_ = resp.Body.Close()
 }
 
 // Stat checks metadata of a single object via signed HEAD.
@@ -344,7 +655,7 @@ func (s *S3) Stat(ctx context.Context, relPath string) (FileInfo, error) {
 	s.signRequest(req, hostHeader, s3EmptyPayloadHash, time.Now().UTC())
 	resp, err := s.client.Do(req) //nolint:gosec // target derived from validated S3Config endpoint and CleanPath
 	if err != nil {
-		return FileInfo{}, fmt.Errorf("s3 stat %q: %w", key, err)
+		return FileInfo{}, fmt.Errorf("s3 stat %q: %w", key, redactTransportErr(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
@@ -405,7 +716,7 @@ func (s *S3) List(ctx context.Context, prefix string) ([]FileInfo, error) {
 		s.signRequest(req, hostHeader, s3EmptyPayloadHash, time.Now().UTC())
 		resp, doErr := s.client.Do(req) //nolint:gosec // target derived from validated S3Config endpoint
 		if doErr != nil {
-			return nil, fmt.Errorf("s3 list %q: %w", fullPrefix, doErr)
+			return nil, fmt.Errorf("s3 list %q: %w", fullPrefix, redactTransportErr(doErr))
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, s3MaxListReadLimit))
 		_ = resp.Body.Close()
@@ -470,7 +781,7 @@ func (s *S3) Delete(ctx context.Context, relPath string) error {
 	s.signRequest(req, hostHeader, s3EmptyPayloadHash, time.Now().UTC())
 	resp, err := s.client.Do(req) //nolint:gosec // target derived from validated S3Config endpoint and CleanPath
 	if err != nil {
-		return fmt.Errorf("s3 delete %q: %w", key, err)
+		return fmt.Errorf("s3 delete %q: %w", key, redactTransportErr(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {

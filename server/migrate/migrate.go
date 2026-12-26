@@ -14,10 +14,15 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// DefaultLockTimeout bounds how long Run waits to acquire the PostgreSQL advisory lock
+// when Config.LockTimeout is zero.
+const DefaultLockTimeout = 30 * time.Second
 
 var (
 	// ErrChecksumMismatch indicates an already-applied migration file was modified on disk.
@@ -44,6 +49,10 @@ type Config struct {
 
 	// LockID optionally specifies a fixed PostgreSQL pg_advisory_lock key.
 	LockID int64
+
+	// LockTimeout bounds how long Run waits for pg_advisory_lock before failing.
+	// Zero defaults to DefaultLockTimeout (30s). Negative disables the lock timeout.
+	LockTimeout time.Duration
 
 	// DryRun validates pending migrations and checksums without modifying schema or tracking rows.
 	DryRun bool
@@ -164,7 +173,31 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	}
 	defer conn.Release()
 
-	if _, lockErr := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", lockID); lockErr != nil {
+	lockTimeout := resolveLockTimeout(cfg.LockTimeout)
+	if lockTimeout > 0 {
+		ms := lockTimeout.Milliseconds()
+		if ms <= 0 {
+			ms = 1
+		}
+		if _, setErr := conn.Exec(ctx, "SELECT set_config('lock_timeout', $1, false)", fmt.Sprintf("%dms", ms)); setErr != nil {
+			return nil, fmt.Errorf("migrate: set lock_timeout: %w", setErr)
+		}
+		defer func() {
+			resetCtx := context.WithoutCancel(ctx)
+			if _, resetErr := conn.Exec(resetCtx, "RESET lock_timeout"); resetErr != nil {
+				slog.Warn("migrate failed to reset lock_timeout", "error", resetErr)
+			}
+		}()
+	}
+
+	lockCtx := ctx
+	var cancelLock context.CancelFunc
+	if lockTimeout > 0 {
+		lockCtx, cancelLock = context.WithTimeout(ctx, lockTimeout)
+		defer cancelLock()
+	}
+
+	if _, lockErr := conn.Exec(lockCtx, "SELECT pg_advisory_lock($1)", lockID); lockErr != nil {
 		return nil, fmt.Errorf("migrate: acquire advisory lock %d: %w", lockID, lockErr)
 	}
 	defer func() {
@@ -316,6 +349,22 @@ func loadRecordedChecksums(ctx context.Context, conn *pgxpool.Conn) (map[string]
 		return nil, true, fmt.Errorf("migrate: iterate applied migrations: %w", err)
 	}
 	return out, true, nil
+}
+
+// ResolveLockTimeout resolves the effective PostgreSQL advisory lock wait timeout.
+// Zero defaults to DefaultLockTimeout; negative disables the lock timeout (returns 0).
+func ResolveLockTimeout(d time.Duration) time.Duration {
+	if d < 0 {
+		return 0
+	}
+	if d == 0 {
+		return DefaultLockTimeout
+	}
+	return d
+}
+
+func resolveLockTimeout(d time.Duration) time.Duration {
+	return ResolveLockTimeout(d)
 }
 
 func applySingleMigration(ctx context.Context, conn *pgxpool.Conn, m MigrationFile) error {
