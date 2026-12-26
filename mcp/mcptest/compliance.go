@@ -100,6 +100,13 @@ func RunComplianceSuite(t *testing.T, endpointURL string, opts ComplianceOptions
 		_ = denied.Body.Close()
 	}
 
+	// Auth-only compliance mode: when RequireAuth is enabled without a valid
+	// BearerToken (e.g. verifying RFC 9728 + confused-deputy rejection only),
+	// authenticated RPC lifecycle checks cannot proceed.
+	if opts.RequireAuth && opts.BearerToken == "" {
+		return
+	}
+
 	// Unsupported protocol header -> 400
 	badProto := postRPC(t, hc, endpointURL, opts.BearerToken, "", "1999-01-01", map[string]any{
 		fieldJSONRPC: rpcVersion20, "id": 2, fieldMethod: methodPing,
