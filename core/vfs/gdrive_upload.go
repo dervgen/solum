@@ -229,7 +229,7 @@ func (g *GDrive) initResumableSession(
 
 		initResp, err := g.client.Do(initReq) //nolint:gosec // initURL derived from validated GDrive BaseURL
 		if err != nil {
-			lastErr = fmt.Errorf("gdrive resumable init: %w", err)
+			lastErr = fmt.Errorf("gdrive resumable init: %w", redactTransportErr(err))
 			if attempt < gdriveMaxRetryAttempts && ctx.Err() == nil {
 				if waitErr := waitRetry(ctx, g.retryDelay(attempt, "")); waitErr != nil {
 					return "", waitErr

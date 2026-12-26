@@ -321,6 +321,9 @@ func (s *S3) Put(ctx context.Context, relPath string, r io.Reader, opts *PutOpti
 
 	// Known size >= multipart threshold: stream directly via S3 Multipart Upload (single pass).
 	if knownLen >= threshold {
+		if knownLen > partSize*s3MaxMultipartParts {
+			return FileInfo{}, fmt.Errorf("s3 multipart %q size %d exceeds max %d parts of %d bytes", cleaned, knownLen, s3MaxMultipartParts, partSize)
+		}
 		return s.putMultipart(ctx, key, cleaned, contentType, nil, r, partSize)
 	}
 
@@ -334,17 +337,17 @@ func (s *S3) Put(ctx context.Context, relPath string, r io.Reader, opts *PutOpti
 		n, readErr := io.ReadFull(r, buf)
 		switch {
 		case readErr == nil:
-			// Filled probe buffer; peek 1 byte to know whether stream continues.
+			// Filled probe buffer; peek 1 byte with io.ReadFull so (0, nil) never falsely signals EOF.
 			var extra [1]byte
-			en, extraErr := r.Read(extra[:])
-			if en == 0 && (extraErr == io.EOF || extraErr == nil) {
+			en, extraErr := io.ReadFull(r, extra[:])
+			if errors.Is(extraErr, io.EOF) {
 				if int64(n) >= threshold {
 					return s.putMultipart(ctx, key, cleaned, contentType, buf[:n], bytes.NewReader(nil), partSize)
 				}
 				sum := sha256.Sum256(buf[:n])
 				return s.putSingle(ctx, key, cleaned, contentType, bytes.NewReader(buf[:n]), int64(n), hex.EncodeToString(sum[:]))
 			}
-			if extraErr != nil && extraErr != io.EOF {
+			if extraErr != nil && !errors.Is(extraErr, io.ErrUnexpectedEOF) {
 				return FileInfo{}, fmt.Errorf("s3 put read %q: %w", cleaned, extraErr)
 			}
 			tail := io.MultiReader(bytes.NewReader(extra[:en]), r)
@@ -431,7 +434,14 @@ type s3CompleteMultipartUpload struct {
 }
 
 type s3CompleteMultipartResult struct {
-	ETag string `xml:"ETag"`
+	XMLName xml.Name `xml:"CompleteMultipartUploadResult"`
+	ETag    string   `xml:"ETag"`
+}
+
+type s3XMLError struct {
+	XMLName xml.Name `xml:"Error"`
+	Code    string   `xml:"Code"`
+	Message string   `xml:"Message"`
 }
 
 func (s *S3) putMultipart(
@@ -474,13 +484,19 @@ func (s *S3) putMultipart(
 		return nil
 	}
 
+	var buf []byte
 	if len(firstPart) > 0 {
 		if upErr := uploadChunk(firstPart); upErr != nil {
 			return FileInfo{}, upErr
 		}
+		if int64(cap(firstPart)) >= partSize {
+			buf = firstPart[:partSize]
+		}
+		firstPart = nil
 	}
-
-	buf := make([]byte, partSize)
+	if buf == nil {
+		buf = make([]byte, partSize)
+	}
 	for {
 		n, readErr := io.ReadFull(rest, buf)
 		if n > 0 {
@@ -612,11 +628,23 @@ func (s *S3) completeMultipartUpload(
 	if resp.StatusCode >= 300 {
 		return "", mapHTTPStatusError("s3 multipart complete", cleaned, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
-	var parsed s3CompleteMultipartResult
-	if len(raw) > 0 && xml.Unmarshal(raw, &parsed) == nil && parsed.ETag != "" {
-		return strings.Trim(parsed.ETag, "\""), nil
+	if len(raw) > 0 {
+		var xmlErrBody s3XMLError
+		if xml.Unmarshal(raw, &xmlErrBody) == nil && xmlErrBody.XMLName.Local == "Error" {
+			return "", fmt.Errorf("s3 multipart complete %q failed (%s): %s", cleaned, xmlErrBody.Code, strings.TrimSpace(xmlErrBody.Message))
+		}
+		var parsed s3CompleteMultipartResult
+		if unmarshalErr := xml.Unmarshal(raw, &parsed); unmarshalErr != nil {
+			return "", fmt.Errorf("s3 multipart complete %q invalid xml: %w", cleaned, unmarshalErr)
+		}
+		if parsed.ETag != "" {
+			return strings.Trim(parsed.ETag, "\""), nil
+		}
 	}
-	return strings.Trim(resp.Header.Get(headerETag), "\""), nil
+	if hdrETag := strings.Trim(resp.Header.Get(headerETag), "\""); hdrETag != "" {
+		return hdrETag, nil
+	}
+	return "", fmt.Errorf("s3 multipart complete %q: missing ETag in response", cleaned)
 }
 
 func (s *S3) abortMultipartUpload(ctx context.Context, key, uploadID string) {
@@ -634,6 +662,7 @@ func (s *S3) abortMultipartUpload(ctx context.Context, key, uploadID string) {
 	if err != nil {
 		return
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, defaultErrBodyPreview))
 	_ = resp.Body.Close()
 }
 

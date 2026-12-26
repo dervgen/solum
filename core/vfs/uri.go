@@ -107,10 +107,10 @@ func ParseGDriveURI(rawURI string) (remoteAlias, rootPath string, err error) {
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
-		return "", "", fmt.Errorf("parse gdrive uri %q: %w", rawURI, ErrInvalidPath)
+		return "", "", fmt.Errorf("parse gdrive uri %q: %w", RedactURL(rawURI), ErrInvalidPath)
 	}
 	if !strings.EqualFold(parsed.Scheme, schemeGDrive) {
-		return "", "", fmt.Errorf("expected gdrive scheme in %q: %w", rawURI, ErrUnsupportedScheme)
+		return "", "", fmt.Errorf("expected gdrive scheme in %q: %w", RedactURL(rawURI), ErrUnsupportedScheme)
 	}
 	return parseGDriveParsedURL(parsed)
 }
@@ -160,7 +160,7 @@ func ParentURI(rawURI string) (parentURI, baseName string, err error) {
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil || parsed.Scheme == "" {
-		return "", "", fmt.Errorf("parse uri %q: %w", rawURI, ErrUnsupportedScheme)
+		return "", "", fmt.Errorf("parse uri %q: %w", RedactURL(rawURI), ErrUnsupportedScheme)
 	}
 	scheme := strings.ToLower(parsed.Scheme)
 
@@ -171,7 +171,7 @@ func ParentURI(rawURI string) (parentURI, baseName string, err error) {
 			return "", "", parseErr
 		}
 		if fullPath == "" {
-			return "", "", fmt.Errorf("gdrive uri %q has no file path: %w", rawURI, ErrInvalidPath)
+			return "", "", fmt.Errorf("gdrive uri %q has no file path: %w", RedactURL(rawURI), ErrInvalidPath)
 		}
 		baseName = path.Base(fullPath)
 		dir := path.Dir(fullPath)
@@ -191,10 +191,10 @@ func ParentURI(rawURI string) (parentURI, baseName string, err error) {
 
 	case schemeFile:
 		if parsed.Host != "" && !strings.EqualFold(parsed.Host, "localhost") {
-			return "", "", fmt.Errorf("file uri %q has unsupported host %q: %w", rawURI, parsed.Host, ErrInvalidPath)
+			return "", "", fmt.Errorf("file uri %q has unsupported host %q: %w", RedactURL(rawURI), parsed.Host, ErrInvalidPath)
 		}
 		if parsed.Path == "" || parsed.Path == "/" {
-			return "", "", fmt.Errorf("file uri %q has no file path: %w", rawURI, ErrInvalidPath)
+			return "", "", fmt.Errorf("file uri %q has no file path: %w", RedactURL(rawURI), ErrInvalidPath)
 		}
 		cleanP := path.Clean(parsed.Path)
 		baseName = path.Base(cleanP)
@@ -204,7 +204,7 @@ func ParentURI(rawURI string) (parentURI, baseName string, err error) {
 	case schemeS3, schemeMem, schemeHTTP, schemeHTTPS:
 		cleanP := strings.TrimLeft(path.Clean(parsed.Path), "/")
 		if cleanP == "" || cleanP == "." {
-			return "", "", fmt.Errorf("uri %q has no object key: %w", rawURI, ErrInvalidPath)
+			return "", "", fmt.Errorf("uri %q has no object key: %w", RedactURL(rawURI), ErrInvalidPath)
 		}
 		baseName = path.Base(cleanP)
 		dir := path.Dir(cleanP)
@@ -235,7 +235,7 @@ func OpenURI(ctx context.Context, rawURI string, opts ...Option) (FS, error) {
 	trimmed := strings.TrimSpace(rawURI)
 	parsed, err := url.Parse(trimmed)
 	if err != nil || parsed.Scheme == "" {
-		return nil, fmt.Errorf("parse uri %q: %w", rawURI, ErrUnsupportedScheme)
+		return nil, fmt.Errorf("parse uri %q: %w", RedactURL(rawURI), ErrUnsupportedScheme)
 	}
 
 	cfg := &uriOptions{}
@@ -252,7 +252,7 @@ func OpenURI(ctx context.Context, rawURI string, opts ...Option) (FS, error) {
 
 	case schemeFile:
 		if parsed.Host != "" && !strings.EqualFold(parsed.Host, "localhost") {
-			return nil, fmt.Errorf("file uri %q has unsupported host %q: %w", rawURI, parsed.Host, ErrInvalidPath)
+			return nil, fmt.Errorf("file uri %q has unsupported host %q: %w", RedactURL(rawURI), parsed.Host, ErrInvalidPath)
 		}
 		if cfg.readOnly {
 			return NewLocalReadOnly(parsed.Path)
