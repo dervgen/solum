@@ -18,6 +18,7 @@ Solum is Go's counterpart to `aether` (C++20 Layer 0) and `tecton` (TypeScript/R
 | `sandbox` | `github.com/dervgen/solum/sandbox` | `solum/core` (**0 Docker/Moby**) | Linux `bwrap` isolation builder (`bwrap`), SSRF-filtered UDS prewarm proxy (`prewarm`), cross-platform process-group cancellation (`procgroup`) |
 | `updater` | `github.com/dervgen/solum/updater` | **0 (Go stdlib only)** | Ed25519 + SHA-256 signed manifest verification, anti-rollback `Seq`, atomic binary swap, crash-loop rollback & scheduled auto-updates |
 | `mcp` | `github.com/dervgen/solum/mcp` | `solum/core` + `jwt/v5` (**pure `net/http`, 0 Gin**) | Bidirectional Streamable HTTP (`2024-11-05 .. 2026-01-26`) Server/Client, OAuth 2.1/RFC 9728 JWKS, SessionStore, AsyncJob, SSE `tools/list_changed`, `CompositeDispatcher` federation, `skillpack`, `mcptest` |
+| `testkit` | `github.com/dervgen/solum/testkit` | `solum/core` + `solum/sandbox` (**0 third-party deps**) | Backend integration testing primitives: ephemeral ports & process-group supervisor (`env`), ephemeral OIDC/JWKS authority with key rotation (`jwt`), HTTP/SSE/RFC 6455 WS test client (`httpc`), Observability-as-Assertion Prometheus/traceparent/error matchers (`assert`), Shopify Toxiproxy DSL (`chaos`), HTTP/Auth compliance suites (`contract`). Paired with `pg/pgtest` and `redis/redistest`. |
 
 ## License
 

@@ -15,19 +15,24 @@ import (
 )
 
 const (
-	fieldJSONRPC = "jsonrpc"
-	fieldMethod  = "method"
-	rpcVersion20 = "2.0"
-	methodPing   = "ping"
+	fieldJSONRPC         = "jsonrpc"
+	fieldMethod          = "method"
+	fieldParams          = "params"
+	fieldProtocolVersion = "protocolVersion"
+	rpcVersion20         = "2.0"
+	methodPing           = "ping"
+	methodInitialize     = "initialize"
 )
 
 // ComplianceOptions configures RunComplianceSuite.
 type ComplianceOptions struct {
-	BearerToken      string
-	OtherTenantToken string
-	ProtocolVersion  string
-	ExpectToolName   string
-	RequireAuth      bool
+	BearerToken         string
+	OtherTenantToken    string
+	ForbiddenScopeToken string
+	MetadataURL         string
+	ProtocolVersion     string
+	ExpectToolName      string
+	RequireAuth         bool
 }
 
 // RunComplianceSuite verifies core MCP Streamable HTTP contract invariants against endpointURL:
@@ -45,10 +50,34 @@ func RunComplianceSuite(t *testing.T, endpointURL string, opts ComplianceOptions
 	}
 	hc := &http.Client{}
 
+	if opts.MetadataURL != "" {
+		metaReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, opts.MetadataURL, http.NoBody)
+		if err != nil {
+			t.Fatalf("new metadata req: %v", err)
+		}
+		metaResp, err := hc.Do(metaReq)
+		if err != nil {
+			t.Fatalf("get metadata %s: %v", opts.MetadataURL, err)
+		}
+		if metaResp.StatusCode != http.StatusOK {
+			_ = metaResp.Body.Close()
+			t.Fatalf("RFC 9728 metadata %s expected 200, got %d", opts.MetadataURL, metaResp.StatusCode)
+		}
+		var prm mcp.ProtectedResourceMetadata
+		if err := json.NewDecoder(metaResp.Body).Decode(&prm); err != nil {
+			_ = metaResp.Body.Close()
+			t.Fatalf("decode RFC 9728 metadata: %v", err)
+		}
+		_ = metaResp.Body.Close()
+		if prm.Resource == "" || len(prm.AuthorizationServers) == 0 {
+			t.Fatalf("RFC 9728 metadata incomplete: %+v", prm)
+		}
+	}
+
 	if opts.RequireAuth {
 		resp := postRPC(t, hc, endpointURL, "", "", proto, map[string]any{
-			fieldJSONRPC: rpcVersion20, "id": 1, fieldMethod: "initialize",
-			"params": map[string]any{"protocolVersion": proto},
+			fieldJSONRPC: rpcVersion20, "id": 1, fieldMethod: methodInitialize,
+			fieldParams: map[string]any{fieldProtocolVersion: proto},
 		})
 		if resp.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("expected 401 without bearer token, got %d", resp.StatusCode)
@@ -57,6 +86,25 @@ func RunComplianceSuite(t *testing.T, endpointURL string, opts ComplianceOptions
 			t.Fatalf("expected RFC 9728 WWW-Authenticate header on 401")
 		}
 		_ = resp.Body.Close()
+	}
+
+	if opts.ForbiddenScopeToken != "" {
+		denied := postRPC(t, hc, endpointURL, opts.ForbiddenScopeToken, "", proto, map[string]any{
+			fieldJSONRPC: rpcVersion20, "id": 11, fieldMethod: methodInitialize,
+			fieldParams: map[string]any{fieldProtocolVersion: proto},
+		})
+		if denied.StatusCode != http.StatusForbidden && denied.StatusCode != http.StatusUnauthorized {
+			_ = denied.Body.Close()
+			t.Fatalf("expected 403/401 for forbidden/confused-deputy scope token, got %d", denied.StatusCode)
+		}
+		_ = denied.Body.Close()
+	}
+
+	// Auth-only compliance mode: when RequireAuth is enabled without a valid
+	// BearerToken (e.g. verifying RFC 9728 + confused-deputy rejection only),
+	// authenticated RPC lifecycle checks cannot proceed.
+	if opts.RequireAuth && opts.BearerToken == "" {
+		return
 	}
 
 	// Unsupported protocol header -> 400
@@ -70,8 +118,8 @@ func RunComplianceSuite(t *testing.T, endpointURL string, opts ComplianceOptions
 
 	// Initialize
 	initResp := postRPC(t, hc, endpointURL, opts.BearerToken, "", proto, map[string]any{
-		fieldJSONRPC: rpcVersion20, "id": 3, fieldMethod: "initialize",
-		"params": map[string]any{"protocolVersion": proto},
+		fieldJSONRPC: rpcVersion20, "id": 3, fieldMethod: methodInitialize,
+		fieldParams: map[string]any{"protocolVersion": proto},
 	})
 	if initResp.StatusCode != http.StatusOK {
 		t.Fatalf("initialize expected 200, got %d", initResp.StatusCode)

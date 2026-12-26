@@ -1,0 +1,4 @@
+github.com/dervgen/solum/core v0.3.0 h1:gpnLJQkZ5b2foNzd+DL/pvkwHTIdJjmfz3zJ1g9wKf8=
+github.com/dervgen/solum/core v0.3.0/go.mod h1:YJ8oDKohon4h8kAaYjwig+dnmKCnQA/TgA3Y6Z6Q7xA=
+github.com/dervgen/solum/sandbox v0.3.0 h1:hzkM/x2UfikHHzM9GZBV+d0SRGhOmXg22pea+ZfNvqA=
+github.com/dervgen/solum/sandbox v0.3.0/go.mod h1:pao9tzxDUcnGQtTf1QaUmBHvuYkaaXRGDJMViuhnFxQ=
