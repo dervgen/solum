@@ -68,6 +68,9 @@ type Claims struct {
 	Type       string   `json:"type,omitempty"`
 	UserID     string   `json:"user_id,omitempty"`
 	AppID      string   `json:"app_id,omitempty"`
+	MachineID  string   `json:"machine_id,omitempty"`
+	NodeName   string   `json:"node_name,omitempty"`
+	AgentType  string   `json:"agent_type,omitempty"`
 	Email      string   `json:"email,omitempty"`
 	Username   string   `json:"username,omitempty"`
 	Role       string   `json:"role,omitempty"`
@@ -328,22 +331,36 @@ func (a *Authenticator) VerifyToken(ctx context.Context, tokenStr string) (*Clai
 		}
 	}
 	if a.cfg.Revocation != nil {
+		const errMsgTokenRevoked = "token has been revoked"
 		sum := sha256.Sum256([]byte(tokenStr))
 		tokenHash := hex.EncodeToString(sum[:])
 		var issuedAt time.Time
 		if claims.IssuedAt != nil {
 			issuedAt = claims.IssuedAt.Time
 		}
-		revoked, revErr := a.cfg.Revocation.IsRevoked(ctx, tokenHash, claims.Subject, issuedAt)
-		if revErr != nil {
-			slog.WarnContext(ctx, "authmw: revocation check failed; failing closed",
-				"subject", claims.Subject,
-				"error", revErr,
-			)
-			return nil, "", errors.New("token has been revoked")
+		checkSubject := func(hash, subject, field string) bool {
+			revoked, revErr := a.cfg.Revocation.IsRevoked(ctx, hash, subject, issuedAt)
+			if revErr != nil {
+				slog.WarnContext(ctx, "authmw: revocation check failed; failing closed",
+					field, subject,
+					"error", revErr,
+				)
+				return true
+			}
+			return revoked
 		}
-		if revoked {
-			return nil, "", errors.New("token has been revoked")
+		if checkSubject(tokenHash, claims.Subject, "subject") {
+			return nil, "", errors.New(errMsgTokenRevoked)
+		}
+		if claims.AppID != "" && claims.AppID != claims.Subject {
+			if checkSubject("", claims.AppID, "app_id") {
+				return nil, "", errors.New(errMsgTokenRevoked)
+			}
+		}
+		if claims.MachineID != "" && claims.MachineID != claims.Subject && claims.MachineID != claims.AppID {
+			if checkSubject("", claims.MachineID, "machine_id") {
+				return nil, "", errors.New(errMsgTokenRevoked)
+			}
 		}
 	}
 	return claims, scheme, nil

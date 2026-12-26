@@ -19,10 +19,19 @@ type uriOptions struct {
 	gdriveTokenSource TokenSource
 	rcloneConfPath    string
 	rcloneRemoteName  string
+	readOnly          bool
 }
 
 // Option customizes OpenURI backend construction.
 type Option func(*uriOptions)
+
+// WithReadOnly opens supported backends (such as Local file://) in read-only mode
+// without creating missing directories via os.MkdirAll.
+func WithReadOnly() Option {
+	return func(o *uriOptions) {
+		o.readOnly = true
+	}
+}
 
 // WithHTTPClient overrides the HTTP client used by HTTP, S3, or GDrive backends.
 func WithHTTPClient(client *http.Client) Option {
@@ -181,15 +190,15 @@ func ParentURI(rawURI string) (parentURI, baseName string, err error) {
 		return schemeGDrivePrefix + dir, baseName, nil
 
 	case schemeFile:
+		if parsed.Host != "" && !strings.EqualFold(parsed.Host, "localhost") {
+			return "", "", fmt.Errorf("file uri %q has unsupported host %q: %w", rawURI, parsed.Host, ErrInvalidPath)
+		}
 		if parsed.Path == "" || parsed.Path == "/" {
 			return "", "", fmt.Errorf("file uri %q has no file path: %w", rawURI, ErrInvalidPath)
 		}
 		cleanP := path.Clean(parsed.Path)
 		baseName = path.Base(cleanP)
 		dir := path.Dir(cleanP)
-		if parsed.Host != "" && parsed.Host != "localhost" {
-			return "file://" + parsed.Host + dir, baseName, nil
-		}
 		return "file://" + dir, baseName, nil
 
 	case schemeS3, schemeMem, schemeHTTP, schemeHTTPS:
@@ -242,11 +251,13 @@ func OpenURI(ctx context.Context, rawURI string, opts ...Option) (FS, error) {
 		return NewMemWithPrefix(prefix)
 
 	case schemeFile:
-		rootDir := parsed.Path
-		if parsed.Host != "" && parsed.Host != "localhost" {
-			rootDir = "/" + parsed.Host + parsed.Path
+		if parsed.Host != "" && !strings.EqualFold(parsed.Host, "localhost") {
+			return nil, fmt.Errorf("file uri %q has unsupported host %q: %w", rawURI, parsed.Host, ErrInvalidPath)
 		}
-		return NewLocal(rootDir)
+		if cfg.readOnly {
+			return NewLocalReadOnly(parsed.Path)
+		}
+		return NewLocal(parsed.Path)
 
 	case schemeHTTP, schemeHTTPS:
 		return NewHTTP(trimmed, cfg.httpClient)

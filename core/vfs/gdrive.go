@@ -173,7 +173,8 @@ func (g *GDrive) effectiveRelSegments(relPath string) ([]string, error) {
 	return strings.Split(combined, "/"), nil
 }
 
-// Open streams file contents from Google Drive.
+// Open streams file contents from Google Drive with 401 refresh and
+// Full-Jitter exponential backoff on transient 403/429/5xx and transport errors.
 func (g *GDrive) Open(ctx context.Context, relPath string) (io.ReadCloser, FileInfo, error) {
 	item, cleaned, err := g.resolveFile(ctx, relPath)
 	if err != nil {
@@ -181,8 +182,9 @@ func (g *GDrive) Open(ctx context.Context, relPath string) (io.ReadCloser, FileI
 	}
 	downloadURL := fmt.Sprintf("%s/drive/v3/files/%s?alt=media&supportsAllDrives=true",
 		g.baseURL, url.PathEscape(item.ID))
+	var lastErr error
 	var refreshed bool
-	for {
+	for attempt := 0; attempt <= gdriveMaxRetryAttempts; attempt++ {
 		tok, tokErr := g.tokenSource.Token(ctx)
 		if tokErr != nil {
 			return nil, FileInfo{}, tokErr
@@ -194,22 +196,39 @@ func (g *GDrive) Open(ctx context.Context, relPath string) (io.ReadCloser, FileI
 		req.Header.Set(headerAuthorization, bearerPrefix+tok)
 		resp, doErr := g.client.Do(req) //nolint:gosec // downloadURL derived from validated GDrive BaseURL and item.ID
 		if doErr != nil {
-			return nil, FileInfo{}, fmt.Errorf("gdrive open %q: %w", cleaned, doErr)
+			lastErr = fmt.Errorf("gdrive open %q: %w", cleaned, redactTransportErr(doErr))
+			if attempt < gdriveMaxRetryAttempts && ctx.Err() == nil {
+				if waitErr := waitRetry(ctx, g.retryDelay(attempt, "")); waitErr != nil {
+					return nil, FileInfo{}, waitErr
+				}
+				continue
+			}
+			return nil, FileInfo{}, lastErr
 		}
 		if resp.StatusCode >= 300 {
 			msg := readBoundedErrorBody(resp.Body)
+			retryAfter := resp.Header.Get("Retry-After")
 			status := resp.StatusCode
 			_ = resp.Body.Close()
 			if status == http.StatusNotFound {
 				g.invalidateFileCache(cleaned)
 			}
 			if g.handleUnauthorized(status, &refreshed) {
+				attempt--
 				continue
 			}
-			return nil, FileInfo{}, mapHTTPStatusError("gdrive open", cleaned, status, msg)
+			lastErr = mapHTTPStatusError("gdrive open", cleaned, status, msg)
+			if attempt < gdriveMaxRetryAttempts && isRetryableGDriveStatus(status, msg) {
+				if waitErr := waitRetry(ctx, g.retryDelay(attempt, retryAfter)); waitErr != nil {
+					return nil, FileInfo{}, waitErr
+				}
+				continue
+			}
+			return nil, FileInfo{}, lastErr
 		}
 		return resp.Body, toGDriveFileInfo(cleaned, item), nil
 	}
+	return nil, FileInfo{}, lastErr
 }
 
 // OpenRange streams a byte sub-range [offset, offset+length) from Google Drive
@@ -276,7 +295,7 @@ func (g *GDrive) OpenRangeWithOptions(
 
 		resp, doErr := g.client.Do(req) //nolint:gosec // downloadURL derived from validated GDrive BaseURL and item.ID
 		if doErr != nil {
-			lastErr = fmt.Errorf("gdrive open range %q: %w", cleaned, doErr)
+			lastErr = fmt.Errorf("gdrive open range %q: %w", cleaned, redactTransportErr(doErr))
 			if attempt < gdriveMaxRetryAttempts && ctx.Err() == nil {
 				if waitErr := waitRetry(ctx, g.retryDelay(attempt, "")); waitErr != nil {
 					return nil, FileInfo{}, waitErr

@@ -373,6 +373,7 @@ func (g *GDrive) putResumable(
 		sendOffset := chunkStart
 		var lastChunkErr error
 		chunkDone := false
+		chunkRefreshed := false
 		for attempt := 0; attempt <= gdriveMaxRetryAttempts; attempt++ {
 			var sub []byte
 			if len(chunk) > 0 {
@@ -396,7 +397,7 @@ func (g *GDrive) putResumable(
 
 			putResp, doErr := g.client.Do(putReq) //nolint:gosec // sessionURI comes from Google Drive Location header
 			if doErr != nil {
-				lastChunkErr = fmt.Errorf("gdrive resumable upload chunk: %w", doErr)
+				lastChunkErr = fmt.Errorf("gdrive resumable upload chunk: %w", redactTransportErr(doErr))
 				if attempt < gdriveMaxRetryAttempts && ctx.Err() == nil {
 					if waitErr := waitRetry(ctx, g.retryDelay(attempt, "")); waitErr != nil {
 						return gdriveFileResource{}, waitErr
@@ -441,6 +442,10 @@ func (g *GDrive) putResumable(
 			}
 			if putResp.StatusCode >= 300 {
 				rawStr := strings.TrimSpace(string(chunkBody))
+				if g.handleUnauthorized(putResp.StatusCode, &chunkRefreshed) {
+					attempt--
+					continue
+				}
 				lastChunkErr = mapHTTPStatusError("gdrive resumable chunk", fileName, putResp.StatusCode, rawStr)
 				if attempt < gdriveMaxRetryAttempts && isRetryableGDriveStatus(putResp.StatusCode, rawStr) {
 					if waitErr := waitRetry(ctx, g.retryDelay(attempt, putResp.Header.Get("Retry-After"))); waitErr != nil {
