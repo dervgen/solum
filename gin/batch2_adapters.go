@@ -1,0 +1,242 @@
+package solumgin
+
+import (
+	"errors"
+	"io/fs"
+	"net/http"
+	"path"
+	"strings"
+
+	solumerrors "github.com/dervgen/solum/core/errors"
+	"github.com/dervgen/solum/core/httpmw"
+	"github.com/dervgen/solum/core/spa"
+	"github.com/dervgen/solum/server/authmw"
+	"github.com/gin-gonic/gin"
+	"github.com/go-playground/validator/v10"
+)
+
+// LocaleExtractor extracts the current request locale from a Gin context for
+// localized error responses via solumerrors.LocaleLookup.
+var LocaleExtractor func(c *gin.Context) string = LocaleFromGin
+
+// RespondErrorOpts writes a unified JSON error envelope using RespondOption modifiers
+// and honors solumerrors.LocaleLookup + LocaleExtractor when configured.
+func RespondErrorOpts(c *gin.Context, httpStatus int, code solumerrors.ErrorCode, message string, opts ...solumerrors.RespondOption) {
+	if solumerrors.LocaleLookup != nil && LocaleExtractor != nil {
+		loc := LocaleExtractor(c)
+		if localized, ok := solumerrors.LocaleLookup(code, loc); ok {
+			message = localized
+		}
+	}
+	body := solumerrors.ErrorBody{Code: code, Message: message}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&body)
+		}
+	}
+	solumerrors.WriteCodeHTTP(c.Writer, httpStatus, body.Code, body.Message, body.Details, body.AgentFixHint)
+}
+
+// RespondValidationError formats validator.ValidationErrors (or generic bind errors)
+// as a 400 CB_VALIDATION_FAILED JSON envelope.
+func RespondValidationError(c *gin.Context, err error) {
+	var ve validator.ValidationErrors
+	if errors.As(err, &ve) {
+		fields := make([]map[string]string, 0, len(ve))
+		for _, fe := range ve {
+			fields = append(fields, map[string]string{
+				"field": fe.Field(),
+				"tag":   fe.Tag(),
+				"param": fe.Param(),
+			})
+		}
+		RespondErrorOpts(c, http.StatusBadRequest, solumerrors.ECValidationFailed, "validation failed",
+			solumerrors.WithRespondDetails(fields))
+		return
+	}
+	msg := "invalid request payload"
+	if err != nil {
+		msg = err.Error()
+	}
+	RespondErrorOpts(c, http.StatusBadRequest, solumerrors.ECValidationFailed, msg)
+}
+
+// GinErrorHandler returns a Gin middleware that converts any error attached to
+// c.Errors into a unified Solum JSON error envelope (without leaking non-AppError details).
+func GinErrorHandler() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Next()
+		if len(c.Errors) == 0 {
+			return
+		}
+		err := c.Errors.Last().Err
+		if appErr, ok := solumerrors.AsAppError(err); ok {
+			RespondErrorOpts(c, appErr.HTTPStatus(), appErr.ResolvedErrorCode(), appErr.Message,
+				solumerrors.WithRespondDetails(appErr.Details),
+				solumerrors.WithRespondHint(appErr.AgentFixHint),
+			)
+			return
+		}
+		RespondErrorOpts(c, http.StatusInternalServerError, solumerrors.ECInternalError, "internal server error")
+	}
+}
+
+// SecurityHeadersWithCSP returns a Gin middleware applying hardened HTTP security
+// headers with the caller-provided Content-Security-Policy header value.
+func SecurityHeadersWithCSP(csp string) gin.HandlerFunc {
+	return SecurityHeaders(httpmw.SecurityHeadersOptions{
+		ContentSecurityPolicy: csp,
+	})
+}
+
+// MountGinSPA constructs a solum/core/spa Handler from distFS + opts and mounts
+// it onto r, returning true when distFS contains a valid SPA bundle or false otherwise.
+func MountGinSPA(r *gin.Engine, distFS fs.FS, opts spa.Options) bool {
+	if r == nil || distFS == nil {
+		return false
+	}
+	h, err := spa.NewHandler(distFS, opts)
+	if err != nil {
+		return false
+	}
+	MountSPA(r, h)
+	return true
+}
+
+// PublicStaticCORSMiddleware allows GET/HEAD requests under /assets/ (and
+// opts.ExtraPublicCORSPrefixes) with Access-Control-Allow-Origin: * before strict
+// business CORS evaluation, canonicalizing dot-segments to prevent traversal bypass.
+func PublicStaticCORSMiddleware(next gin.HandlerFunc, opts spa.Options) gin.HandlerFunc {
+	prefixes := make([]string, 0, 1+len(opts.ExtraPublicCORSPrefixes))
+	prefixes = append(prefixes, "/assets/")
+	for _, p := range opts.ExtraPublicCORSPrefixes {
+		if p != "" {
+			prefixes = append(prefixes, p)
+		}
+	}
+	return func(c *gin.Context) {
+		if c.Request != nil && isStaticCORSEligible(c.Request.URL.Path, c.Request.Method, prefixes) {
+			c.Header("Access-Control-Allow-Origin", "*")
+			c.Header("Access-Control-Allow-Methods", "GET, HEAD")
+			c.Next()
+			return
+		}
+		if next != nil {
+			next(c)
+			return
+		}
+		c.Next()
+	}
+}
+
+func isStaticCORSEligible(reqPath, method string, prefixes []string) bool {
+	if method != http.MethodGet && method != http.MethodHead {
+		return false
+	}
+	hadTrailingSlash := strings.HasSuffix(reqPath, "/")
+	cleanPath := path.Clean("/" + strings.TrimPrefix(strings.ReplaceAll(reqPath, "\\", "/"), "/"))
+	if hadTrailingSlash && cleanPath != "/" {
+		cleanPath += "/"
+	}
+	for _, p := range prefixes {
+		cleanPrefix := path.Clean("/" + strings.TrimPrefix(strings.ReplaceAll(p, "\\", "/"), "/"))
+		trimmedPrefix := strings.TrimSuffix(cleanPrefix, "/")
+		if cleanPath == trimmedPrefix || strings.HasPrefix(cleanPath, trimmedPrefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// InternalServiceConfig configures zero-trust east-west service authentication on internal routes.
+type InternalServiceConfig struct {
+	AllowedCallers      []string
+	RequiredScope       string
+	Base                authmw.Config
+	RequireAppPrincipal bool
+}
+
+// InternalServiceMiddleware enforces strict M2M east-west authentication using Passport JWT claims.
+func InternalServiceMiddleware(cfg InternalServiceConfig) gin.HandlerFunc {
+	mw, _ := InternalServiceMiddlewareWithShutdown(cfg)
+	return mw
+}
+
+// InternalServiceMiddlewareWithShutdown enforces strict M2M east-west authentication and
+// returns a cleanup closure that stops any internally created JWKSCache.
+func InternalServiceMiddlewareWithShutdown(cfg InternalServiceConfig) (gin.HandlerFunc, func()) {
+	baseCfg := cfg.Base
+	baseCfg.Audience = strings.TrimSpace(baseCfg.Audience)
+	baseCfg.RequireAudience = true
+	baseCfg.AllowMissingAudience = false
+
+	if baseCfg.Audience == "" {
+		return func(c *gin.Context) {
+			RespondErrorOpts(c, http.StatusUnauthorized, solumerrors.ECUnauthorized, "internal service audience verifier not configured")
+			c.Abort()
+		}, func() {}
+	}
+
+	auth := authmw.NewAuthenticator(baseCfg)
+	allowedSet := make(map[string]bool, len(cfg.AllowedCallers))
+	for _, caller := range cfg.AllowedCallers {
+		if trimmed := strings.TrimSpace(caller); trimmed != "" {
+			allowedSet[trimmed] = true
+		}
+	}
+	requiredScope := strings.TrimSpace(cfg.RequiredScope)
+
+	mw := func(c *gin.Context) {
+		claims, scheme, ctx, err := auth.AuthenticateRequest(c.Request)
+		if err != nil || claims == nil {
+			msg := "missing verified claims"
+			if err != nil {
+				msg = err.Error()
+			}
+			RespondErrorOpts(c, http.StatusUnauthorized, solumerrors.ECUnauthorized, msg)
+			c.Abort()
+			return
+		}
+		if cfg.RequireAppPrincipal && !strings.EqualFold(claims.Type, authmw.PrincipalTypeApp) {
+			RespondErrorOpts(c, http.StatusForbidden, solumerrors.ECForbidden, "endpoint requires machine-to-machine application token",
+				solumerrors.WithRespondDetails(map[string]string{"reason": "app_principal_required"}))
+			c.Abort()
+			return
+		}
+		if len(allowedSet) > 0 && !allowedSet[claims.Subject] && !allowedSet[claims.AppID] {
+			RespondErrorOpts(c, http.StatusForbidden, solumerrors.ECForbidden, "caller identity is not in internal service allowlist",
+				solumerrors.WithRespondDetails(map[string]string{"reason": "caller_not_allowed"}))
+			c.Abort()
+			return
+		}
+		if requiredScope != "" && !claims.HasScope(requiredScope) {
+			RespondErrorOpts(c, http.StatusForbidden, solumerrors.ECForbidden, "token does not have the required internal service scope",
+				solumerrors.WithRespondDetails(map[string]string{"reason": "scope_denied"}))
+			c.Abort()
+			return
+		}
+		c.Request = c.Request.WithContext(ctx)
+		c.Set("auth_claims", claims)
+		c.Set("principal_type", claims.Type)
+		c.Set("token_scheme", scheme)
+		c.Set("auth_method", "jwt")
+		c.Set("sub", claims.Subject)
+		if claims.Role != "" {
+			c.Set("role", claims.Role)
+		}
+		if len(claims.Roles) > 0 {
+			c.Set("user_roles", claims.Roles)
+		}
+		if len(claims.Scopes) > 0 {
+			c.Set("scopes", claims.Scopes)
+		}
+		if claims.OrgID != "" {
+			c.Set("org_id", claims.OrgID)
+		}
+		if claims.OrgSlug != "" {
+			c.Set("org_slug", claims.OrgSlug)
+		}
+		c.Next()
+	}
+	return mw, auth.Close
+}

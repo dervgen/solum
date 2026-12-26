@@ -1,0 +1,137 @@
+package solumgin
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	solumerrors "github.com/dervgen/solum/core/errors"
+	"github.com/dervgen/solum/core/spa"
+	"github.com/dervgen/solum/server/authmw"
+	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v5"
+)
+
+func TestBatch2GinAdapters(t *testing.T) {
+	const secret = "0123456789abcdef0123456789abcdef"
+
+	t.Run("internal_service_middleware_enforces_audience_app_caller_scope", func(t *testing.T) {
+		r := gin.New()
+		mw, shutdown := InternalServiceMiddlewareWithShutdown(InternalServiceConfig{
+			Base: authmw.Config{
+				JWTSecret: []byte(secret),
+				Audience:  "services.asset-vault",
+			},
+			RequireAppPrincipal: true,
+			AllowedCallers:      []string{"render-farm"},
+			RequiredScope:       "services.asset_vault",
+		})
+		defer shutdown()
+		r.GET("/internal/ping", mw, func(c *gin.Context) { c.String(http.StatusOK, "pong") })
+
+		sign := func(claims authmw.Claims) string {
+			tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+			raw, err := tok.SignedString([]byte(secret))
+			if err != nil {
+				t.Fatalf("sign: %v", err)
+			}
+			return raw
+		}
+
+		// User principal rejected 403
+		userTok := sign(authmw.Claims{
+			RegisteredClaims: jwt.RegisteredClaims{
+				Subject:   "render-farm",
+				Audience:  jwt.ClaimStrings{"services.asset-vault"},
+				ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+			},
+			Subject: "render-farm",
+			UserID:  "render-farm",
+			Type:    authmw.PrincipalTypeUser,
+			Scopes:  []string{"services.asset_vault"},
+		})
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/internal/ping", nil)
+		req.Header.Set("Authorization", "Bearer "+userTok)
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for user principal, got %d body=%s", w.Code, w.Body.String())
+		}
+
+		// Valid M2M app token allowed 200
+		appTok := sign(authmw.Claims{
+			RegisteredClaims: jwt.RegisteredClaims{
+				Subject:   "render-farm",
+				Audience:  jwt.ClaimStrings{"services.asset-vault"},
+				ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+			},
+			Subject: "render-farm",
+			Type:    authmw.PrincipalTypeApp,
+			AppID:   "render-farm",
+			Scopes:  []string{"services.asset_vault"},
+		})
+		w2 := httptest.NewRecorder()
+		req2 := httptest.NewRequest(http.MethodGet, "/internal/ping", nil)
+		req2.Header.Set("Authorization", "Bearer "+appTok)
+		r.ServeHTTP(w2, req2)
+		if w2.Code != http.StatusOK {
+			t.Fatalf("expected 200 for valid app principal, got %d body=%s", w2.Code, w2.Body.String())
+		}
+	})
+
+	t.Run("internal_service_middleware_fails_closed_on_empty_audience", func(t *testing.T) {
+		r := gin.New()
+		r.GET("/internal/ping", InternalServiceMiddleware(InternalServiceConfig{
+			Base: authmw.Config{JWTSecret: []byte(secret)},
+		}), func(c *gin.Context) { c.Status(http.StatusOK) })
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/internal/ping", nil))
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 when audience empty, got %d", w.Code)
+		}
+	})
+
+	t.Run("gin_error_handler_and_security_headers_and_static_cors", func(t *testing.T) {
+		r := gin.New()
+		r.Use(SecurityHeadersWithCSP("default-src 'self'"))
+		r.Use(PublicStaticCORSMiddleware(nil, spa.Options{ExtraPublicCORSPrefixes: []string{"/wasm/"}}))
+		r.Use(GinErrorHandler())
+		r.GET("/app-err", func(c *gin.Context) {
+			_ = c.Error(solumerrors.NotFound("missing").WithHint("check id"))
+		})
+		r.GET("/raw-err", func(c *gin.Context) {
+			_ = c.Error(errors.New("secret sql error"))
+		})
+		r.GET("/assets/app.js", func(c *gin.Context) { c.Status(http.StatusOK) })
+		r.GET("/assets/../api/secret", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/app-err", nil))
+		if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "check id") {
+			t.Fatalf("unexpected app-err response: %d %s", w.Code, w.Body.String())
+		}
+		if w.Header().Get("Content-Security-Policy") != "default-src 'self'" {
+			t.Fatalf("missing custom CSP header: %q", w.Header().Get("Content-Security-Policy"))
+		}
+
+		wRaw := httptest.NewRecorder()
+		r.ServeHTTP(wRaw, httptest.NewRequest(http.MethodGet, "/raw-err", nil))
+		if wRaw.Code != http.StatusInternalServerError || strings.Contains(wRaw.Body.String(), "secret sql") {
+			t.Fatalf("raw error leaked details: %d %s", wRaw.Code, wRaw.Body.String())
+		}
+
+		wAsset := httptest.NewRecorder()
+		r.ServeHTTP(wAsset, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
+		if wAsset.Header().Get("Access-Control-Allow-Origin") != "*" {
+			t.Fatalf("expected wildcard CORS on /assets/app.js")
+		}
+		wTrav := httptest.NewRecorder()
+		r.ServeHTTP(wTrav, httptest.NewRequest(http.MethodGet, "/assets/../api/secret", nil))
+		if wTrav.Header().Get("Access-Control-Allow-Origin") == "*" {
+			t.Fatalf("path traversal /assets/../api/secret must NOT inherit public static CORS")
+		}
+	})
+}
