@@ -21,9 +21,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dervgen/solum/updater/internal/atomicfile"
-	"github.com/dervgen/solum/updater/internal/diskfree"
-	"github.com/dervgen/solum/updater/internal/netguard"
+	"github.com/dervgen/solum/core/atomicfile"
+	"github.com/dervgen/solum/core/diskfree"
+	"github.com/dervgen/solum/core/netguard"
 )
 
 const (
@@ -379,7 +379,7 @@ func newUpdateHTTPClient(allowLoopbackHTTP bool, timeout time.Duration) *http.Cl
 					allowed = append(allowed, ip)
 					continue
 				}
-				if netguard.IsDisallowedDialIP(ip) {
+				if netguard.IsDisallowedIP(ip) {
 					return nil, fmt.Errorf("updater: update host %q resolved to disallowed IP %s", host, ip)
 				}
 				allowed = append(allowed, ip)
@@ -543,7 +543,7 @@ func isManagedPackagePath(targetPath string) bool {
 }
 
 func isDirWritable(dir string) bool {
-	f, err := os.CreateTemp(dir, ".graft-agent-writecheck-*")
+	f, err := os.CreateTemp(dir, ".solum-updater-writecheck-*")
 	if err != nil {
 		return false
 	}
@@ -625,7 +625,7 @@ func copyFileAtomicMode(src, dst string, mode os.FileMode) error {
 		return err
 	}
 	defer func() { _ = in.Close() }()
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".graft-agent-bak-*")
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".solum-updater-bak-*")
 	if err != nil {
 		return err
 	}
@@ -687,9 +687,9 @@ func cleanupStaleUpdateTempFiles(dir string, now time.Time) {
 			continue
 		}
 		name := ent.Name()
-		if !strings.HasPrefix(name, ".graft-agent-update-") &&
-			!strings.HasPrefix(name, ".graft-agent-bak-") &&
-			!strings.HasPrefix(name, ".graft-agent-writecheck-") {
+		if !strings.HasPrefix(name, ".solum-updater-update-") &&
+			!strings.HasPrefix(name, ".solum-updater-bak-") &&
+			!strings.HasPrefix(name, ".solum-updater-writecheck-") {
 			continue
 		}
 		info, iErr := ent.Info()
@@ -1031,7 +1031,7 @@ func RunSelfUpdate(ctx context.Context, opts UpdateOptions) (UpdateResult, error
 		cleanupStaleUpdateTempFiles(targetDir, now)
 	}
 
-	tmpFile, err := os.CreateTemp(targetDir, ".graft-agent-update-*")
+	tmpFile, err := os.CreateTemp(targetDir, ".solum-updater-update-*")
 	if err != nil {
 		return res, fmt.Errorf("updater: create temp update file: %w", err)
 	}

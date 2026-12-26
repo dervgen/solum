@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dervgen/solum/updater/internal/atomicfile"
+	"github.com/dervgen/solum/core/atomicfile"
 )
 
 const (

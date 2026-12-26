@@ -5,17 +5,17 @@ import (
 )
 
 func TestCatalog_ExactLocaleMatch(t *testing.T) {
-	msg, ok := DefaultCatalog.Lookup("CB_NOT_FOUND", "en")
+	msg, ok := DefaultCatalog.Lookup("SOLUM_NOT_FOUND", "en")
 	if !ok {
-		t.Fatal("expected to find CB_NOT_FOUND in en")
+		t.Fatal("expected to find SOLUM_NOT_FOUND in en")
 	}
 	if msg != "Resource not found" {
 		t.Fatalf("expected 'Resource not found', got %q", msg)
 	}
 
-	msg, ok = DefaultCatalog.Lookup("CB_NOT_FOUND", "zh-CN")
+	msg, ok = DefaultCatalog.Lookup("SOLUM_NOT_FOUND", "zh-CN")
 	if !ok {
-		t.Fatal("expected to find CB_NOT_FOUND in zh-CN")
+		t.Fatal("expected to find SOLUM_NOT_FOUND in zh-CN")
 	}
 	if msg != "资源不存在" {
 		t.Fatalf("expected '资源不存在', got %q", msg)
@@ -25,7 +25,7 @@ func TestCatalog_ExactLocaleMatch(t *testing.T) {
 func TestCatalog_LanguageFallback(t *testing.T) {
 	// "zh" is not a directory, so it should not match directly.
 	// Since there's no "zh" directory, it falls back to "en".
-	msg, ok := DefaultCatalog.Lookup("CB_BAD_REQUEST", "zh")
+	msg, ok := DefaultCatalog.Lookup("SOLUM_BAD_REQUEST", "zh")
 	if !ok {
 		t.Fatal("expected fallback to en for zh")
 	}
@@ -36,7 +36,7 @@ func TestCatalog_LanguageFallback(t *testing.T) {
 
 func TestCatalog_RegionToLanguageFallback(t *testing.T) {
 	// "zh-TW" doesn't exist, should try "zh" (doesn't exist), then "en".
-	msg, ok := DefaultCatalog.Lookup("CB_FORBIDDEN", "zh-TW")
+	msg, ok := DefaultCatalog.Lookup("SOLUM_FORBIDDEN", "zh-TW")
 	if !ok {
 		t.Fatal("expected fallback to en for zh-TW")
 	}
@@ -54,15 +54,15 @@ func TestCatalog_MissingCode(t *testing.T) {
 
 func TestCatalog_AllEnglishCodes(t *testing.T) {
 	codes := []string{
-		"CB_BAD_REQUEST",
-		"CB_UNAUTHORIZED",
-		"CB_FORBIDDEN",
-		"CB_NOT_FOUND",
-		"CB_CONFLICT",
-		"CB_INTERNAL_ERROR",
-		"CB_RATE_LIMIT_EXCEEDED",
-		"CB_VALIDATION_FAILED",
-		"CB_FEATURE_DISABLED",
+		"SOLUM_BAD_REQUEST",
+		"SOLUM_UNAUTHORIZED",
+		"SOLUM_FORBIDDEN",
+		"SOLUM_NOT_FOUND",
+		"SOLUM_CONFLICT",
+		"SOLUM_INTERNAL_ERROR",
+		"SOLUM_RATE_LIMIT_EXCEEDED",
+		"SOLUM_VALIDATION_FAILED",
+		"SOLUM_FEATURE_DISABLED",
 	}
 	for _, code := range codes {
 		msg, ok := DefaultCatalog.Lookup(code, "en")
@@ -77,15 +77,15 @@ func TestCatalog_AllEnglishCodes(t *testing.T) {
 
 func TestCatalog_AllChineseCodes(t *testing.T) {
 	codes := []string{
-		"CB_BAD_REQUEST",
-		"CB_UNAUTHORIZED",
-		"CB_FORBIDDEN",
-		"CB_NOT_FOUND",
-		"CB_CONFLICT",
-		"CB_INTERNAL_ERROR",
-		"CB_RATE_LIMIT_EXCEEDED",
-		"CB_VALIDATION_FAILED",
-		"CB_FEATURE_DISABLED",
+		"SOLUM_BAD_REQUEST",
+		"SOLUM_UNAUTHORIZED",
+		"SOLUM_FORBIDDEN",
+		"SOLUM_NOT_FOUND",
+		"SOLUM_CONFLICT",
+		"SOLUM_INTERNAL_ERROR",
+		"SOLUM_RATE_LIMIT_EXCEEDED",
+		"SOLUM_VALIDATION_FAILED",
+		"SOLUM_FEATURE_DISABLED",
 	}
 	for _, code := range codes {
 		msg, ok := DefaultCatalog.Lookup(code, "zh-CN")

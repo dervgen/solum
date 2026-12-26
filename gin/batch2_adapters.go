@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"path"
 	"strings"
@@ -59,10 +58,10 @@ type ValidationDetails struct {
 	Fields []FieldError `json:"fields"`
 }
 
-// FormatValidationErrors converts a Gin ShouldBind error into structured
+// formatValidationErrors converts a Gin ShouldBind error into structured
 // ValidationDetails covering validator.ValidationErrors, json.UnmarshalTypeError,
 // and json.SyntaxError without leaking internal Go struct names.
-func FormatValidationErrors(err error) *ValidationDetails {
+func formatValidationErrors(err error) *ValidationDetails {
 	if err == nil {
 		return nil
 	}
@@ -105,7 +104,7 @@ func FormatValidationErrors(err error) *ValidationDetails {
 // RespondValidationError writes a structured, sanitized 400 validation error
 // response for Gin ShouldBind / ShouldBindJSON failures.
 func RespondValidationError(c *gin.Context, err error) {
-	details := FormatValidationErrors(err)
+	details := formatValidationErrors(err)
 	if details == nil {
 		RespondErrorOpts(c, http.StatusBadRequest, solumerrors.ECBadRequest, "invalid request body")
 		return
@@ -195,42 +194,6 @@ func GinErrorHandler() gin.HandlerFunc {
 func SecurityHeadersWithCSP(csp string) gin.HandlerFunc {
 	return SecurityHeaders(httpmw.SecurityHeadersOptions{
 		ContentSecurityPolicy: csp,
-	})
-}
-
-// MountGinSPA constructs a solum/core/spa Handler from distFS + opts and mounts
-// it onto r, returning true when distFS contains a valid SPA bundle or false otherwise.
-// When opts.OnDisabledFallback is true, missing or invalid distFS installs a JSON 404 NoRoute fallback.
-func MountGinSPA(r *gin.Engine, distFS fs.FS, opts spa.Options) bool {
-	if r == nil {
-		return false
-	}
-	if distFS == nil {
-		if opts.OnDisabledFallback {
-			mountDisabledSPAFallback(r)
-		}
-		return false
-	}
-	h, err := spa.NewHandler(distFS, opts)
-	if err != nil {
-		if opts.OnDisabledFallback {
-			mountDisabledSPAFallback(r)
-		}
-		return false
-	}
-	if !h.HasValidDist() {
-		if opts.OnDisabledFallback {
-			MountSPA(r, h)
-		}
-		return false
-	}
-	MountSPA(r, h)
-	return true
-}
-
-func mountDisabledSPAFallback(r *gin.Engine) {
-	r.NoRoute(func(c *gin.Context) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 	})
 }
 

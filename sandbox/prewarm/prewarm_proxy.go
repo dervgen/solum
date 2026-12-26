@@ -18,20 +18,19 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dervgen/solum/core/envelope"
-	"github.com/dervgen/solum/core/httpx"
+	"github.com/dervgen/solum/core/netguard"
 	"github.com/dervgen/solum/sandbox/procgroup"
 )
 
 // PrewarmDirectNetEnv is the runtime opt-out knob (R-CPP-02) disabling --unshare-net + UDS
 // SSRF proxy isolation for prewarm when running in constrained container environments.
-const PrewarmDirectNetEnv = "GRAFT_PREWARM_DIRECT_NET"
+const PrewarmDirectNetEnv = "SOLUM_PREWARM_DIRECT_NET"
 
 // ContainerProxySocketPath is the fixed in-sandbox mount path for the host SSRF proxy socket.
-const ContainerProxySocketPath = "/tmp/.graft-prewarm-proxy.sock"
+const ContainerProxySocketPath = "/tmp/.solum-prewarm-proxy.sock"
 
 // ContainerNetBridgePath is the fixed in-sandbox read-only mount path for the netbridge binary.
-const ContainerNetBridgePath = "/run/graft-netbridge"
+const ContainerNetBridgePath = "/run/solum-netbridge"
 
 // DirectNetEnabled reports whether prewarm should bypass --unshare-net proxy isolation.
 func DirectNetEnabled(cfgFlag bool) bool {
@@ -44,11 +43,11 @@ func DirectNetEnabled(cfgFlag bool) bool {
 
 // SSRFProxyOptions configures the host-side SSRF-filtered HTTP/CONNECT proxy for prewarm.
 type SSRFProxyOptions struct {
-	// DialContext overrides the upstream dialer (defaults to httpx.SafeDialContext).
+	// DialContext overrides the upstream dialer (defaults to netguard.SafeDialContext).
 	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 	// AllowedPorts restricts CONNECT and plain HTTP target ports (defaults to 80 and 443).
 	AllowedPorts []int
-	// SkipHostValidation disables envelope.ValidateSafeHost (tests only, with custom DialContext).
+	// SkipHostValidation disables netguard.ValidateSafeHost (tests only, with custom DialContext).
 	SkipHostValidation bool
 }
 
@@ -95,7 +94,7 @@ func StartSSRFProxy(ctx context.Context, sockPath string, opts SSRFProxyOptions)
 	}
 	dialFn := opts.DialContext
 	if dialFn == nil {
-		dialFn = httpx.SafeDialContext(&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second})
+		dialFn = netguard.SafeDialContext(&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}, netguard.Policy{})
 	}
 	tr := &http.Transport{
 		Proxy:                 nil,
@@ -190,7 +189,7 @@ func (p *SSRFProxy) validateHostPort(host, portStr string, defaultPort int) (str
 		return "", fmt.Errorf("proxy target port %d is not permitted", port)
 	}
 	if !p.skipHostValidation {
-		if err := envelope.ValidateSafeHost(h); err != nil {
+		if err := netguard.ValidateSafeHost(h); err != nil {
 			return "", err
 		}
 	}

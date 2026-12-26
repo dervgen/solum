@@ -14,7 +14,7 @@ import (
 var supportedProtocolVersionList = []string{
 	ProtocolVersionCompat,
 	ProtocolVersion20250326,
-	ProtocolVersionLatest,
+	ProtocolVersion20250618,
 	ProtocolVersion20251125,
 	ProtocolVersion20260126,
 }

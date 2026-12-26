@@ -22,7 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dervgen/solum/core/envelope"
+	"github.com/dervgen/solum/core/netguard"
 	"github.com/dervgen/solum/mcp"
 )
 
@@ -92,7 +92,7 @@ func NewHTTPClient(opts HTTPOptions) (*HTTPClient, error) {
 		if opts.AllowLoopbackHTTP {
 			hc = &http.Client{Timeout: defaultHTTPTimeout}
 		} else {
-			hc = envelope.NewSafeHTTPClient(defaultHTTPTimeout)
+			hc = netguard.NewSafeHTTPClient(defaultHTTPTimeout)
 		}
 	}
 	proto := strings.TrimSpace(opts.ProtocolVersion)
@@ -445,7 +445,7 @@ func DiscoverProtectedResource(ctx context.Context, httpClient *http.Client, end
 		if allowLoopbackHTTP {
 			hc = &http.Client{Timeout: 10 * time.Second}
 		} else {
-			hc = envelope.NewSafeHTTPClient(10 * time.Second)
+			hc = netguard.NewSafeHTTPClient(10 * time.Second)
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, http.NoBody)

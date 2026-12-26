@@ -31,7 +31,7 @@ func WriteFile(target string, data []byte, dirPerm, filePerm os.FileMode) error 
 	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return fmt.Errorf("atomicfile: mkdir %q: %w", dir, err)
 	}
-	tmp, err := os.CreateTemp(dir, ".graft-atomic-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".solum-atomic-*.tmp")
 	if err != nil {
 		return fmt.Errorf("atomicfile: create temp in %q: %w", dir, err)
 	}

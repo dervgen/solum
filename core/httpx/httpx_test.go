@@ -52,11 +52,11 @@ func TestBasePathPrefixes(t *testing.T) {
 	}
 }
 
-func TestWriteErrorEnvelopes(t *testing.T) {
+func TestWriteJSONAndErrorCodeForStatus(t *testing.T) {
 	rec := httptest.NewRecorder()
-	WriteErrorJSON(rec, http.StatusConflict, "", "busy")
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409", rec.Code)
+	WriteJSON(rec, http.StatusOK, map[string]string{"status": "ok"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("missing security headers: %v", rec.Header())
@@ -65,17 +65,10 @@ func TestWriteErrorEnvelopes(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body["code"] != "conflict" || body["error"] != "conflict" || body["message"] != "busy" {
-		t.Fatalf("unexpected WriteErrorJSON body: %v", body)
+	if body["status"] != "ok" {
+		t.Fatalf("unexpected WriteJSON body: %v", body)
 	}
-
-	recMsg := httptest.NewRecorder()
-	WriteMessageErrorJSON(recMsg, http.StatusNotFound, "", "missing ws")
-	body = nil
-	if err := json.Unmarshal(recMsg.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	if body["code"] != "not_found" || body["error"] != "missing ws" || body["message"] != "missing ws" {
-		t.Fatalf("unexpected WriteMessageErrorJSON body: %v", body)
+	if got := ErrorCodeForStatus(http.StatusConflict); got != "conflict" {
+		t.Fatalf("ErrorCodeForStatus(409) = %q, want conflict", got)
 	}
 }

@@ -1,18 +1,13 @@
 package solumgin
 
 import (
-	"log/slog"
-	"math"
+	"context"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
 
 	solumerrors "github.com/dervgen/solum/core/errors"
 	"github.com/dervgen/solum/server/authmw"
-	"github.com/dervgen/solum/server/feature"
 	"github.com/dervgen/solum/server/metrics"
-	"github.com/dervgen/solum/server/ratelimit"
 	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -20,6 +15,12 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
+
+// FlagEvaluator decouples Gin feature-flag routing from any specific storage backend
+// (satisfied directly by *github.com/dervgen/solum/redis/feature.Evaluator).
+type FlagEvaluator interface {
+	IsEnabled(ctx context.Context, flagName, userID string) bool
+}
 
 // AuthMiddleware returns a Gin middleware backed by auth and populating both
 // standard context.Context claims and Gin context keys (incl. org_slug).
@@ -97,8 +98,8 @@ func RequireScope(requiredScope string) gin.HandlerFunc {
 	}
 }
 
-// RequireFlag gates a Gin route behind a feature flag.
-func RequireFlag(eval *feature.Evaluator, flagName string, userIDFn func(*gin.Context) string) gin.HandlerFunc {
+// RequireFlag gates a Gin route behind a feature flag evaluated by eval.
+func RequireFlag(eval FlagEvaluator, flagName string, userIDFn func(*gin.Context) string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		uid := ""
 		if userIDFn != nil {
@@ -164,51 +165,5 @@ func OTelMiddleware(serviceName string) gin.HandlerFunc {
 		if status >= http.StatusInternalServerError {
 			span.SetStatus(codes.Error, http.StatusText(status))
 		}
-	}
-}
-
-// RateLimitTokenBucket enforces tb on Gin routes.
-func RateLimitTokenBucket(tb *ratelimit.TokenBucket) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if tb != nil && !tb.Allow() {
-			RespondError(c, http.StatusTooManyRequests, solumerrors.ECRateLimitExceeded, "rate limit exceeded", nil)
-			c.Abort()
-			return
-		}
-		c.Next()
-	}
-}
-
-// RateLimitSlidingWindow enforces sw per client key on Gin routes.
-func RateLimitSlidingWindow(sw *ratelimit.SlidingWindow, keyFn func(*gin.Context) string) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if sw == nil {
-			c.Next()
-			return
-		}
-		key := ""
-		if keyFn != nil {
-			key = strings.TrimSpace(keyFn(c))
-		}
-		if key == "" {
-			key = c.ClientIP()
-		}
-		allowed, err := sw.Allow(c.Request.Context(), key)
-		if err != nil {
-			slog.WarnContext(c.Request.Context(), "ratelimit redis backend error; failing open", "key", key, "error", err)
-			c.Next()
-			return
-		}
-		if !allowed {
-			retryAfter := int(math.Ceil(sw.WindowSize().Seconds()))
-			if retryAfter < 1 {
-				retryAfter = 1
-			}
-			c.Header("Retry-After", strconv.Itoa(retryAfter))
-			RespondError(c, http.StatusTooManyRequests, solumerrors.ECRateLimitExceeded, "rate limit exceeded", nil)
-			c.Abort()
-			return
-		}
-		c.Next()
 	}
 }

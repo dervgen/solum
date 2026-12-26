@@ -1,5 +1,4 @@
-// Package envelope provides shared AES-256-GCM + HKDF-SHA256 encrypted JSON persistence
-// primitives and SSRF-hardened outbound HTTP clients.
+// Package envelope provides shared AES-256-GCM + HKDF-SHA256 encrypted JSON persistence primitives.
 package envelope
 
 import (
@@ -13,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,19 +20,19 @@ import (
 )
 
 const (
-	// KeySourceEnv indicates encryption uses GRAFT_KEY_ENCRYPTION_KEY.
+	// KeySourceEnv indicates encryption uses the configured master encryption key env var.
 	KeySourceEnv = "env"
 	// KeySourceLocalFile indicates encryption uses an auto-generated local master.key file.
 	KeySourceLocalFile = "local_file"
-	// KeySourceUnconfigured indicates non-loopback mode lacks GRAFT_KEY_ENCRYPTION_KEY.
+	// KeySourceUnconfigured indicates non-loopback mode lacks a configured master encryption key.
 	KeySourceUnconfigured = "unconfigured"
 
 	envelopeVersion = 1
 )
 
 var (
-	// ErrMasterKeyRequired is returned when non-loopback mode attempts writes without GRAFT_KEY_ENCRYPTION_KEY.
-	ErrMasterKeyRequired = errors.New("keyring: GRAFT_KEY_ENCRYPTION_KEY is required in non-loopback mode")
+	// ErrMasterKeyRequired is returned when non-loopback mode attempts writes without a configured master key.
+	ErrMasterKeyRequired = errors.New("keyring: master encryption key is required in non-loopback mode")
 	// ErrInvalidMasterKey is returned when the configured encryption key cannot decode to 32 bytes.
 	ErrInvalidMasterKey = errors.New("keyring: master key must decode to 32 bytes (64 hex chars or base64)")
 )
@@ -55,7 +53,7 @@ func KeyID(masterKey []byte) string {
 		return ""
 	}
 	h := sha256.New()
-	_, _ = h.Write([]byte("graft-key-id-v1:"))
+	_, _ = h.Write([]byte("solum-key-id-v1:"))
 	_, _ = h.Write(masterKey)
 	return hex.EncodeToString(h.Sum(nil)[:4])
 }
@@ -289,35 +287,4 @@ func openEnvelopeWithKey(key []byte, domainInfo string, salt, nonce, ciphertext 
 		return nil, fmt.Errorf("decrypt keyring state (wrong key or corrupt file): %w", err)
 	}
 	return plain, nil
-}
-
-var (
-	awsIPv6IMDS        = net.ParseIP("fd00:ec2::254")
-	ipv4ThisNetworkNet = func() *net.IPNet {
-		_, n, err := net.ParseCIDR("0.0.0.0/8")
-		if err != nil {
-			panic(err)
-		}
-		return n
-	}()
-)
-
-// IsMetadataOrSpecialIP returns true for link-local (including cloud metadata 169.254.169.254
-// and AWS IPv6 IMDS fd00:ec2::254), RFC 1122 0.0.0.0/8, unspecified, or multicast IP addresses.
-func IsMetadataOrSpecialIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	if awsIPv6IMDS != nil && ip.Equal(awsIPv6IMDS) {
-		return true
-	}
-	if ipv4ThisNetworkNet != nil && ipv4ThisNetworkNet.Contains(ip) {
-		return true
-	}
-	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
-}
-
-// WriteAtomic0600 atomically writes data to target with 0600 file permissions and fsyncs the parent directory.
-func WriteAtomic0600(target string, data []byte) error {
-	return atomicfile.WriteFile0600(target, data)
 }

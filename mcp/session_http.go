@@ -96,7 +96,7 @@ func (h *Handler) isAllowedOrigin(origin string) bool {
 		return false
 	}
 	host := strings.ToLower(parsed.Hostname())
-	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+	if !h.requireAuth && (host == "localhost" || host == "127.0.0.1" || host == "::1") {
 		return true
 	}
 	if parsed.Scheme != schemeHTTPS {

@@ -118,7 +118,7 @@ func DecodeSealingPublicKey(raw string) (*ecdh.PublicKey, error) {
 
 func sealedAAD(domainInfo string, ephPub, recipientPub []byte) []byte {
 	var b []byte
-	b = append(b, []byte("graft-sealed-v1:")...)
+	b = append(b, []byte("solum-sealed-v1:")...)
 	b = append(b, []byte(domainInfo)...)
 	b = append(b, ':')
 	b = append(b, ephPub...)

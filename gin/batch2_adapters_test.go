@@ -104,7 +104,7 @@ func TestBatch2GinAdapters(t *testing.T) {
 		r.Use(PublicStaticCORSMiddleware(nil, spa.Options{ExtraPublicCORSPrefixes: []string{"/wasm/"}}))
 		r.Use(GinErrorHandler())
 		r.GET("/app-err", func(c *gin.Context) {
-			_ = c.Error(solumerrors.NotFound("missing").WithHint("check id"))
+			_ = c.Error(solumerrors.NotFound("missing").WithFixHint("check id"))
 		})
 		r.GET("/raw-err", func(c *gin.Context) {
 			_ = c.Error(errors.New("secret sql error"))
@@ -139,15 +139,15 @@ func TestBatch2GinAdapters(t *testing.T) {
 		}
 	})
 
-	t.Run("mount_gin_spa_returns_false_without_index_and_passes_contract_with_dist", func(t *testing.T) {
+	t.Run("mount_spa_returns_false_without_index_and_passes_contract_with_dist", func(t *testing.T) {
 		rEmpty := gin.New()
-		if MountGinSPA(rEmpty, fstest.MapFS{"dist/.gitkeep": {Data: []byte{}}}, spa.Options{}) {
-			t.Fatalf("expected MountGinSPA to return false when index.html is missing")
+		if MountSPA(rEmpty, fstest.MapFS{"dist/.gitkeep": {Data: []byte{}}}, spa.Options{}) {
+			t.Fatalf("expected MountSPA to return false when index.html is missing")
 		}
 
 		rFallback := gin.New()
-		if MountGinSPA(rFallback, fstest.MapFS{"dist/.gitkeep": {Data: []byte{}}}, spa.Options{OnDisabledFallback: true}) {
-			t.Fatalf("expected MountGinSPA with OnDisabledFallback to return false when index.html is missing")
+		if MountSPA(rFallback, fstest.MapFS{"dist/.gitkeep": {Data: []byte{}}}, spa.Options{OnDisabledFallback: true}) {
+			t.Fatalf("expected MountSPA with OnDisabledFallback to return false when index.html is missing")
 		}
 		wFallback := httptest.NewRecorder()
 		rFallback.ServeHTTP(wFallback, httptest.NewRequest(http.MethodGet, "/api/missing", http.NoBody))
@@ -160,8 +160,8 @@ func TestBatch2GinAdapters(t *testing.T) {
 			"dist/index.html":          {Data: []byte(`<!doctype html><html><body><div id="root"></div></body></html>`)},
 			"dist/assets/index-123.js": {Data: []byte(`console.log("ok");`)},
 		}
-		if !MountGinSPA(rValid, validFS, spa.Options{}) {
-			t.Fatalf("expected MountGinSPA to return true with dist/index.html")
+		if !MountSPA(rValid, validFS, spa.Options{}) {
+			t.Fatalf("expected MountSPA to return true with dist/index.html")
 		}
 		spatest.AssertSPARouterContract(t, spatest.RouterAssertOptions{
 			Handler:           rValid,
@@ -170,11 +170,13 @@ func TestBatch2GinAdapters(t *testing.T) {
 		})
 
 		rNilFS := gin.New()
-		MountSPAWithFS(rNilFS, nil, spa.Options{})
+		if MountSPA(rNilFS, nil, spa.Options{OnDisabledFallback: true}) {
+			t.Fatalf("expected MountSPA nil distFS to return false")
+		}
 		wNil := httptest.NewRecorder()
 		rNilFS.ServeHTTP(wNil, httptest.NewRequest(http.MethodGet, "/dashboard", http.NoBody))
-		if wNil.Code != http.StatusNotFound || !strings.Contains(wNil.Body.String(), `"not_found"`) {
-			t.Fatalf("expected MountSPAWithFS nil distFS to return JSON 404, got %d %q", wNil.Code, wNil.Body.String())
+		if wNil.Code != http.StatusNotFound || !strings.Contains(wNil.Body.String(), `"SOLUM_NOT_FOUND"`) {
+			t.Fatalf("expected MountSPA nil distFS to return unified SOLUM_NOT_FOUND JSON 404, got %d %q", wNil.Code, wNil.Body.String())
 		}
 	})
 

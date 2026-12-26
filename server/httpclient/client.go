@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/solum/core/backoff"
 	"github.com/dervgen/solum/core/httpmw"
 	"github.com/sony/gobreaker/v2"
 	"go.opentelemetry.io/otel"
@@ -376,11 +377,8 @@ func (c *Client) doInner(ctx context.Context, method, path string, opts ...Reque
 	var lastErr error
 	for attempt := 0; attempt <= maxAttempts; attempt++ {
 		if attempt > 0 {
-			wait := c.backoff(attempt)
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(wait):
+			if err := backoff.Wait(ctx, c.backoff(attempt)); err != nil {
+				return nil, err
 			}
 		}
 

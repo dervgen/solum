@@ -10,6 +10,7 @@ import (
 	"os"
 
 	"github.com/dervgen/solum/core/httpmw"
+	"github.com/dervgen/solum/core/redact"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -17,6 +18,9 @@ import (
 type Config struct {
 	// Output is the writer for log output. Defaults to os.Stdout.
 	Output io.Writer
+
+	// Redactor optionally scrubs secrets from log messages and attributes.
+	Redactor *redact.Redactor
 
 	// Format selects the output format: "json" or "text". Defaults to "json".
 	Format string
@@ -77,6 +81,17 @@ func WithTraceContext() Option {
 	}
 }
 
+// WithRedactor wraps the slog handler with automatic secret redaction.
+// Passing nil installs redact.NewRedactor().
+func WithRedactor(r *redact.Redactor) Option {
+	return func(c *Config) {
+		if r == nil {
+			r = redact.NewRedactor()
+		}
+		c.Redactor = r
+	}
+}
+
 // New creates a new *slog.Logger configured with the provided options.
 // When no options are specified, defaults to JSON format, Info level, writing to stdout.
 func New(opts ...Option) *slog.Logger {
@@ -105,6 +120,9 @@ func New(opts ...Option) *slog.Logger {
 
 	if cfg.TraceContext {
 		handler = &traceContextHandler{inner: handler}
+	}
+	if cfg.Redactor != nil {
+		handler = redact.NewSlogHandler(handler, cfg.Redactor)
 	}
 
 	return slog.New(handler)

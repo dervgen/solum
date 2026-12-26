@@ -8,12 +8,12 @@ import (
 	"strings"
 
 	"github.com/dervgen/solum/server/authmw"
-	cbredis "github.com/dervgen/solum/server/redis"
 )
 
 // EnvConfig specifies service-level defaults for NewClientFromEnv.
 type EnvConfig struct {
-	Redis               *cbredis.Client
+	StateStore          StateStore
+	SessionStore        SessionKVStore
 	JWKS                *authmw.JWKSCache
 	HTTPClient          *http.Client
 	EnvPrefix           string
@@ -119,7 +119,8 @@ func NewClientFromEnv(cfg EnvConfig) (*Client, error) {
 
 	return NewClient(Config{
 		HTTPClient:        cfg.HTTPClient,
-		Redis:             cfg.Redis,
+		StateStore:        cfg.StateStore,
+		SessionStore:      cfg.SessionStore,
 		JWKS:              cfg.JWKS,
 		IssuerURL:         issuerURL,
 		ClientID:          clientID,
