@@ -1,11 +1,14 @@
 package solumgin
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"path"
 	"strings"
+	"unicode"
 
 	solumerrors "github.com/dervgen/solum/core/errors"
 	"github.com/dervgen/solum/core/httpmw"
@@ -37,28 +40,128 @@ func RespondErrorOpts(c *gin.Context, httpStatus int, code solumerrors.ErrorCode
 	solumerrors.WriteCodeHTTP(c.Writer, httpStatus, body.Code, body.Message, body.Details, body.AgentFixHint)
 }
 
-// RespondValidationError formats validator.ValidationErrors (or generic bind errors)
-// as a 400 CB_VALIDATION_FAILED JSON envelope.
-func RespondValidationError(c *gin.Context, err error) {
+// FieldError describes a single field-level validation failure.
+type FieldError struct {
+	Value   any    `json:"value,omitempty"`
+	Field   string `json:"field"`
+	Rule    string `json:"rule"`
+	Message string `json:"message"`
+}
+
+// ValidationDetails holds structured field-level validation errors.
+type ValidationDetails struct {
+	Fields []FieldError `json:"fields"`
+}
+
+// FormatValidationErrors converts a Gin ShouldBind error into structured
+// ValidationDetails covering validator.ValidationErrors, json.UnmarshalTypeError,
+// and json.SyntaxError without leaking internal Go struct names.
+func FormatValidationErrors(err error) *ValidationDetails {
+	if err == nil {
+		return nil
+	}
 	var ve validator.ValidationErrors
 	if errors.As(err, &ve) {
-		fields := make([]map[string]string, 0, len(ve))
+		fields := make([]FieldError, 0, len(ve))
 		for _, fe := range ve {
-			fields = append(fields, map[string]string{
-				"field": fe.Field(),
-				"tag":   fe.Tag(),
-				"param": fe.Param(),
+			fields = append(fields, FieldError{
+				Field:   toJSONFieldName(fe.Field()),
+				Rule:    fe.Tag(),
+				Value:   fe.Value(),
+				Message: defaultValidationMessage(fe),
 			})
 		}
-		RespondErrorOpts(c, http.StatusBadRequest, solumerrors.ECValidationFailed, "validation failed",
-			solumerrors.WithRespondDetails(fields))
+		return &ValidationDetails{Fields: fields}
+	}
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		return &ValidationDetails{
+			Fields: []FieldError{{
+				Field:   toJSONFieldName(typeErr.Field),
+				Rule:    "type",
+				Message: fmt.Sprintf("expected type %s, got %s", typeErr.Type, typeErr.Value),
+			}},
+		}
+	}
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) {
+		return &ValidationDetails{
+			Fields: []FieldError{{
+				Field:   "_body",
+				Rule:    "json",
+				Message: fmt.Sprintf("malformed JSON at position %d", syntaxErr.Offset),
+			}},
+		}
+	}
+	return nil
+}
+
+// RespondValidationError writes a structured, sanitized 400 validation error
+// response for Gin ShouldBind / ShouldBindJSON failures.
+func RespondValidationError(c *gin.Context, err error) {
+	details := FormatValidationErrors(err)
+	if details == nil {
+		RespondErrorOpts(c, http.StatusBadRequest, solumerrors.ECBadRequest, "invalid request body")
 		return
 	}
-	msg := "invalid request payload"
-	if err != nil {
-		msg = err.Error()
+	RespondErrorOpts(c, http.StatusBadRequest, solumerrors.ECValidationFailed, "request validation failed",
+		solumerrors.WithRespondDetails(details),
+		solumerrors.WithRespondHint("Check the 'fields' array in details for specific validation failures"),
+	)
+}
+
+func defaultValidationMessage(fe validator.FieldError) string {
+	field := toJSONFieldName(fe.Field())
+	switch fe.Tag() {
+	case "required":
+		return field + " is required"
+	case "email":
+		return field + " must be a valid email address"
+	case "uuid", "uuid4":
+		return field + " must be a valid UUID"
+	case "min":
+		return fmt.Sprintf("%s must be at least %s", field, fe.Param())
+	case "max":
+		return fmt.Sprintf("%s must be at most %s", field, fe.Param())
+	case "len":
+		return fmt.Sprintf("%s must be exactly %s characters", field, fe.Param())
+	case "oneof":
+		return fmt.Sprintf("%s must be one of [%s]", field, fe.Param())
+	case "url", "uri":
+		return field + " must be a valid URL"
+	case "gte":
+		return fmt.Sprintf("%s must be greater than or equal to %s", field, fe.Param())
+	case "lte":
+		return fmt.Sprintf("%s must be less than or equal to %s", field, fe.Param())
+	case "gt":
+		return fmt.Sprintf("%s must be greater than %s", field, fe.Param())
+	case "lt":
+		return fmt.Sprintf("%s must be less than %s", field, fe.Param())
+	default:
+		return fmt.Sprintf("%s failed validation '%s'", field, fe.Tag())
 	}
-	RespondErrorOpts(c, http.StatusBadRequest, solumerrors.ECValidationFailed, msg)
+}
+
+func toJSONFieldName(name string) string {
+	if name == "" {
+		return name
+	}
+	var result strings.Builder
+	result.Grow(len(name) + 4)
+	for i, r := range name {
+		if unicode.IsUpper(r) {
+			if i > 0 {
+				prev := rune(name[i-1])
+				if unicode.IsLower(prev) || (i+1 < len(name) && unicode.IsLower(rune(name[i+1]))) {
+					result.WriteByte('_')
+				}
+			}
+			result.WriteRune(unicode.ToLower(r))
+		} else {
+			result.WriteRune(r)
+		}
+	}
+	return result.String()
 }
 
 // GinErrorHandler returns a Gin middleware that converts any error attached to
