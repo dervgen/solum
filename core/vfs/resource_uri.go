@@ -63,7 +63,7 @@ var (
 	reResourceRevision = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
 	reSelectorKey      = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
 	reSelectorVal      = regexp.MustCompile(`^[A-Za-z0-9_.,:/+-]{1,256}$`)
-	reEncodedTraverse  = regexp.MustCompile(`(?i)%(?:00|2e|2f|5c|25(?:00|2e|2f|5c))`)
+	reEncodedTraverse  = regexp.MustCompile(`(?i)%(?:25)*(?:00|2e|2f|5c)`)
 	sensitiveQueryKeys = map[string]struct{}{
 		"access_token":         {},
 		"awsaccesskeyid":       {},
@@ -102,9 +102,6 @@ func ParseResourceURI(raw string) (ResourceURI, error) {
 			return ResourceURI{}, fmt.Errorf("%w: byte 0x%02x at offset %d", ErrControlChar, raw[i], i)
 		}
 	}
-	if reEncodedTraverse.MatchString(raw) {
-		return ResourceURI{}, fmt.Errorf("%w: %q", ErrEncodedTraversal, RedactURL(raw))
-	}
 
 	schemeEnd := strings.Index(raw, "://")
 	if schemeEnd <= 0 {
@@ -125,6 +122,9 @@ func ParseResourceURI(raw string) (ResourceURI, error) {
 	if hashIdx := strings.IndexByte(rest, '#'); hashIdx >= 0 {
 		rawFrag := rest[hashIdx+1:]
 		rest = rest[:hashIdx]
+		if reEncodedTraverse.MatchString(rawFrag) {
+			return ResourceURI{}, fmt.Errorf("%w: encoded traversal in fragment", ErrEncodedTraversal)
+		}
 		cleanFrag, fragErr := validateResourceFragment(rawFrag)
 		if fragErr != nil {
 			return ResourceURI{}, fragErr
@@ -137,11 +137,18 @@ func ParseResourceURI(raw string) (ResourceURI, error) {
 	if qIdx := strings.IndexByte(rest, '?'); qIdx >= 0 {
 		rawQuery = rest[qIdx+1:]
 		rest = rest[:qIdx]
+		if !spec.passthroughRaw && reEncodedTraverse.MatchString(rawQuery) {
+			return ResourceURI{}, fmt.Errorf("%w: encoded traversal in query", ErrEncodedTraversal)
+		}
 		parsedQuery, qErr := parseResourceQuery(rawQuery, spec.passthroughRaw)
 		if qErr != nil {
 			return ResourceURI{}, qErr
 		}
 		queryMap = parsedQuery
+	}
+
+	if reEncodedTraverse.MatchString(rest) {
+		return ResourceURI{}, fmt.Errorf("%w: %q", ErrEncodedTraversal, RedactURL(raw))
 	}
 
 	profile, container, targetPath, err := parseResourceTarget(scheme, spec, rest)
@@ -213,8 +220,15 @@ func parseResourceQuery(rawQuery string, passthrough bool) (map[string]string, e
 			return nil, fmt.Errorf("%w: empty query pair", ErrInvalidSelector)
 		}
 		eq := strings.IndexByte(pair, '=')
-		if eq <= 0 {
+		if eq < 0 {
+			if passthrough {
+				out[pair] = ""
+				continue
+			}
 			return nil, fmt.Errorf("%w: selector %q missing key=value", ErrInvalidSelector, pair)
+		}
+		if eq == 0 {
+			return nil, fmt.Errorf("%w: empty selector key in %q", ErrInvalidSelector, pair)
 		}
 		key := pair[:eq]
 		val := pair[eq+1:]
@@ -264,7 +278,7 @@ func parseResourceTarget(scheme string, spec resourceSchemeSpec, rest string) (p
 					rest = hostPart
 				}
 			} else {
-				return "", "", "", fmt.Errorf("%w: authority userinfo %q is not allowed", ErrEmbeddedCredentials, firstSeg)
+				return "", "", "", fmt.Errorf("%w: authority userinfo is not allowed", ErrEmbeddedCredentials)
 			}
 		}
 	}
@@ -282,7 +296,10 @@ func parseResourceTarget(scheme string, spec resourceSchemeSpec, rest string) (p
 		if cName == "" {
 			return "", "", "", fmt.Errorf("%w: scheme %q requires bucket/share container", ErrMissingContainer, scheme)
 		}
-		if strings.ContainsAny(cName, "@:") {
+		if strings.ContainsRune(cName, '@') {
+			return "", "", "", fmt.Errorf("%w: userinfo forbidden in container", ErrEmbeddedCredentials)
+		}
+		if strings.ContainsRune(cName, ':') {
 			return "", "", "", fmt.Errorf("%w: invalid container %q", ErrInvalidContainer, cName)
 		}
 		cleaned, cleanErr := cleanResourceRelativePath(sub)
