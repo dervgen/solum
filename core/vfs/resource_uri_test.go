@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestResourceURIGoldenValidVectorsV01ToV20(t *testing.T) {
+func TestResourceURIGoldenValidVectorsV01ToV30(t *testing.T) {
 	cases := []struct {
 		id        string
 		input     string
@@ -267,6 +267,137 @@ func TestResourceURIGoldenValidVectorsV01ToV20(t *testing.T) {
 			basename:  "city.usd",
 			redacted:  "s3://@aws-usw2/scenes/city.usd#/prims/World/Tower_01",
 		},
+		{
+			id:        "V21_s3_r2_profile_rev_multi_selectors",
+			input:     "s3://@cf-r2-eu/assets/chair.glb@v7?channel=normal,roughness&lod=0&res=1k",
+			scheme:    "s3",
+			profile:   "cf-r2-eu",
+			container: "assets",
+			path:      "chair.glb",
+			revision:  "v7",
+			query:     map[string]string{"channel": "normal,roughness", "lod": "0", "res": "1k"},
+			canonical: "s3://@cf-r2-eu/assets/chair.glb@v7?channel=normal,roughness&lod=0&res=1k",
+			parent:    "s3://@cf-r2-eu/assets",
+			basename:  "chair.glb",
+			redacted:  "s3://@cf-r2-eu/assets/chair.glb@v7?channel=normal,roughness&lod=0&res=1k",
+		},
+		{
+			id:        "V22_s3_minio_dots_in_filename_aov",
+			input:     "s3://@minio-east/render-out/Shot.01/frame.0001.exr?aov=beauty,diffuse_dir",
+			scheme:    "s3",
+			profile:   "minio-east",
+			container: "render-out",
+			path:      "Shot.01/frame.0001.exr",
+			query:     map[string]string{"aov": "beauty,diffuse_dir"},
+			canonical: "s3://@minio-east/render-out/Shot.01/frame.0001.exr?aov=beauty,diffuse_dir",
+			parent:    "s3://@minio-east/render-out/Shot.01",
+			basename:  "frame.0001.exr",
+			redacted:  "s3://@minio-east/render-out/Shot.01/frame.0001.exr?aov=beauty,diffuse_dir",
+		},
+		{
+			id:        "V23_vault_nested_archive_and_usd_prim",
+			input:     "vault://@prod-eu/packs/env.tar.zst@v2?format=asir#/prims/World/Sky/Dome",
+			scheme:    "vault",
+			profile:   "prod-eu",
+			path:      "packs/env.tar.zst",
+			revision:  "v2",
+			query:     map[string]string{"format": "asir"},
+			fragment:  "/prims/World/Sky/Dome",
+			canonical: "vault://@prod-eu/packs/env.tar.zst@v2?format=asir#/prims/World/Sky/Dome",
+			parent:    "vault://@prod-eu/packs",
+			basename:  "env.tar.zst",
+			redacted:  "vault://@prod-eu/packs/env.tar.zst@v2?format=asir#/prims/World/Sky/Dome",
+		},
+		{
+			id:        "V24_http_loopback_port_passthrough_raw_query",
+			input:     "http://127.0.0.1:8083/api/v1/assets?z=1&a=2&token=abc123",
+			scheme:    "http",
+			container: "127.0.0.1:8083",
+			path:      "api/v1/assets",
+			query:     map[string]string{"a": "2", "token": "abc123", "z": "1"},
+			canonical: "http://127.0.0.1:8083/api/v1/assets?z=1&a=2&token=abc123",
+			parent:    "http://127.0.0.1:8083/api/v1",
+			basename:  "assets",
+			redacted:  "http://127.0.0.1:8083/api/v1/assets?z=1&a=2&token=REDACTED",
+		},
+		{
+			id:        "V25_https_goog_sig_redaction_and_fragment",
+			input:     "https://storage.googleapis.com/b/f.exr?X-Goog-Signature=sig999&X-Goog-Credential=cred999&part=3#/meshes/body",
+			scheme:    "https",
+			container: "storage.googleapis.com",
+			path:      "b/f.exr",
+			query:     map[string]string{"X-Goog-Credential": "cred999", "X-Goog-Signature": "sig999", "part": "3"},
+			fragment:  "/meshes/body",
+			canonical: "https://storage.googleapis.com/b/f.exr?X-Goog-Signature=sig999&X-Goog-Credential=cred999&part=3#/meshes/body",
+			parent:    "https://storage.googleapis.com/b",
+			basename:  "f.exr",
+			redacted:  "https://storage.googleapis.com/b/f.exr?X-Goog-Signature=REDACTED&X-Goog-Credential=REDACTED&part=3#/meshes/body",
+		},
+		{
+			id:        "V26_opfs_local_asset_selector",
+			input:     "opfs://workspace/cache/scene.asir?res=512#/textures/albedo",
+			scheme:    "opfs",
+			path:      "workspace/cache/scene.asir",
+			query:     map[string]string{"res": "512"},
+			fragment:  "/textures/albedo",
+			canonical: "opfs://workspace/cache/scene.asir?res=512#/textures/albedo",
+			parent:    "opfs://workspace/cache",
+			basename:  "scene.asir",
+			redacted:  "opfs://workspace/cache/scene.asir?res=512#/textures/albedo",
+		},
+		{
+			id:        "V27_idb_draft_variant_selector",
+			input:     "idb://drafts/shot02/layout.json?variant=night",
+			scheme:    "idb",
+			path:      "drafts/shot02/layout.json",
+			query:     map[string]string{"variant": "night"},
+			canonical: "idb://drafts/shot02/layout.json?variant=night",
+			parent:    "idb://drafts/shot02",
+			basename:  "layout.json",
+			redacted:  "idb://drafts/shot02/layout.json?variant=night",
+		},
+		{
+			id:        "V28_assets_revision_sha256_pin",
+			input:     "assets://props/crate.glb@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			scheme:    "assets",
+			path:      "props/crate.glb",
+			revision:  "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			query:     map[string]string{},
+			canonical: "assets://props/crate.glb@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			parent:    "assets://props",
+			basename:  "crate.glb",
+			redacted:  "assets://props/crate.glb@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		},
+		{
+			id:        "V29_file_archive_animation_fragment",
+			input:     "file:///opt/scenes/pack.zip#/animations/walk_cycle",
+			scheme:    "file",
+			path:      "/opt/scenes/pack.zip",
+			query:     map[string]string{},
+			fragment:  "/animations/walk_cycle",
+			canonical: "file:///opt/scenes/pack.zip#/animations/walk_cycle",
+			parent:    "file:///opt/scenes",
+			basename:  "pack.zip",
+			redacted:  "file:///opt/scenes/pack.zip#/animations/walk_cycle",
+		},
+		{
+			id:        "V30_s3_profile_digits_underscore_vdb_grid",
+			input:     "s3://@acct_01-cn/my-bucket/dir/item.vdb?colorspace=linear#/grids/density",
+			scheme:    "s3",
+			profile:   "acct_01-cn",
+			container: "my-bucket",
+			path:      "dir/item.vdb",
+			query:     map[string]string{"colorspace": "linear"},
+			fragment:  "/grids/density",
+			canonical: "s3://@acct_01-cn/my-bucket/dir/item.vdb?colorspace=linear#/grids/density",
+			parent:    "s3://@acct_01-cn/my-bucket/dir",
+			basename:  "item.vdb",
+			redacted:  "s3://@acct_01-cn/my-bucket/dir/item.vdb?colorspace=linear#/grids/density",
+		},
+	}
+
+	if len(cases) != 30 {
+		t.Fatalf("expected 30 valid golden vectors, got %d", len(cases))
 	}
 
 	for _, tc := range cases {
@@ -307,7 +438,7 @@ func TestResourceURIGoldenValidVectorsV01ToV20(t *testing.T) {
 	}
 }
 
-func TestResourceURIGoldenInvalidVectorsN01ToN28(t *testing.T) {
+func TestResourceURIGoldenInvalidVectorsN01ToN36(t *testing.T) {
 	cases := []struct {
 		id      string
 		input   string
@@ -341,6 +472,18 @@ func TestResourceURIGoldenInvalidVectorsN01ToN28(t *testing.T) {
 		{"N26_s3_missing_bucket", "s3://@bce-bj/", ErrMissingContainer},
 		{"N27_file_remote_host_rejected", "file://192.168.1.10/share/a.exr", ErrInvalidContainer},
 		{"N28_rclone_scheme_rejected", "rclone://gdrive:workspace/a.exr", ErrUnsupportedScheme},
+		{"N29_vendor_scheme_r2_s3", "r2-s3://bucket/a.exr", ErrUnsupportedScheme},
+		{"N30_vendor_scheme_minio_s3", "minio-s3://bucket/a.exr", ErrUnsupportedScheme},
+		{"N31_vendor_scheme_aliyun_oss_s3", "aliyun-oss-s3://bucket/a.exr", ErrUnsupportedScheme},
+		{"N32_profile_not_allowed_on_assets", "assets://@prod/props/a.glb", ErrProfileNotAllowed},
+		{"N33_empty_revision_suffix", "vault://assets/hero_mech@", ErrInvalidURI},
+		{"N34_encoded_slash_in_fragment", "vault://assets/pack.zip#/textures/..%2fsecret.exr", ErrEncodedTraversal},
+		{"N35_missing_share_on_smb", "smb://@nas-bj/", ErrMissingContainer},
+		{"N36_invalid_selector_value_space", "vault://assets/hero_mech?lod=bad value", ErrInvalidSelector},
+	}
+
+	if len(cases) != 36 {
+		t.Fatalf("expected 36 invalid golden vectors, got %d", len(cases))
 	}
 
 	for _, tc := range cases {

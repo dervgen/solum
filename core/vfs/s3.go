@@ -42,6 +42,7 @@ const (
 // S3Config configures an S3, MinIO, or COS-compatible VFS backend.
 type S3Config struct {
 	HTTPClient         *http.Client
+	Profile            string
 	Endpoint           string
 	Bucket             string
 	Prefix             string
@@ -57,6 +58,7 @@ type S3Config struct {
 type S3 struct {
 	client             *http.Client
 	endpointURL        *url.URL
+	profile            string
 	bucket             string
 	prefix             string
 	region             string
@@ -69,6 +71,10 @@ type S3 struct {
 
 // NewS3 constructs a new S3 VFS backend.
 func NewS3(cfg S3Config) (*S3, error) {
+	profile := strings.TrimSpace(cfg.Profile)
+	if profile != "" && !reResourceProfile.MatchString(profile) {
+		return nil, fmt.Errorf("s3 vfs profile %q: %w", profile, ErrInvalidProfile)
+	}
 	bucket := strings.Trim(strings.TrimSpace(cfg.Bucket), "/")
 	if bucket == "" {
 		return nil, fmt.Errorf("s3 vfs: bucket is required: %w", ErrInvalidPath)
@@ -107,6 +113,7 @@ func NewS3(cfg S3Config) (*S3, error) {
 	return &S3{
 		client:             client,
 		endpointURL:        parsed,
+		profile:            profile,
 		bucket:             bucket,
 		prefix:             prefix,
 		region:             region,
@@ -820,16 +827,20 @@ func (s *S3) Delete(ctx context.Context, relPath string) error {
 	return nil
 }
 
-// URI returns the canonical s3://bucket/[prefix/]relPath URI.
+// URI returns the canonical s3://[@profile/]bucket/[prefix/]relPath URI.
 func (s *S3) URI(relPath string) string {
+	base := schemeS3Prefix
+	if s.profile != "" {
+		base = schemeS3Prefix + "@" + s.profile + "/"
+	}
 	key, err := s.objectKey(relPath)
 	if err != nil {
 		if s.prefix == "" {
-			return schemeS3Prefix + s.bucket
+			return base + s.bucket
 		}
-		return schemeS3Prefix + s.bucket + "/" + s.prefix
+		return base + s.bucket + "/" + s.prefix
 	}
-	return schemeS3Prefix + s.bucket + "/" + key
+	return base + s.bucket + "/" + key
 }
 
 func (s *S3) signRequest(req *http.Request, hostHeader, payloadHash string, now time.Time) {
