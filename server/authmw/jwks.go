@@ -265,7 +265,7 @@ func (c *JWKSCache) refreshLocked(ctx context.Context) error {
 			continue
 		}
 		expVal := new(big.Int).SetBytes(eBytes).Int64()
-		if expVal < 3 || expVal > 1<<31-1 {
+		if expVal < 3 || expVal > 1<<31-1 || expVal%2 == 0 {
 			continue
 		}
 		parsed[k.Kid] = &rsa.PublicKey{
