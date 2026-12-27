@@ -5,18 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
-	"path"
 	"strings"
 )
 
 type uriOptions struct {
+	gdriveTokenSource TokenSource
 	httpClient        *http.Client
 	s3Cfg             *S3Config
 	gdriveCfg         *GDriveConfig
+	profileRegistry   *ProfileRegistry
+	profiles          map[string]ProfileConfig
+	s3Profiles        map[string]S3Config
 	gdriveAccounts    map[string]GDriveConfig
-	gdriveTokenSource TokenSource
 	rcloneConfPath    string
 	rcloneRemoteName  string
 	readOnly          bool
@@ -45,6 +46,45 @@ func WithS3Config(cfg S3Config) Option {
 	return func(o *uriOptions) {
 		cp := cfg
 		o.s3Cfg = &cp
+	}
+}
+
+// WithS3ProfileMap configures named S3-compatible profiles keyed by @<profile>
+// for multi-cloud s3://@<profile>/<bucket>/<prefix> routing.
+func WithS3ProfileMap(profiles map[string]S3Config) Option {
+	return func(o *uriOptions) {
+		if len(profiles) == 0 {
+			return
+		}
+		if o.s3Profiles == nil {
+			o.s3Profiles = make(map[string]S3Config, len(profiles))
+		}
+		for k := range profiles {
+			o.s3Profiles[k] = profiles[k]
+		}
+	}
+}
+
+// WithProfiles configures unified named profiles keyed by @<profile> across
+// s3://, gdrive://, and other profile-bearing schemes.
+func WithProfiles(profiles map[string]ProfileConfig) Option {
+	return func(o *uriOptions) {
+		if len(profiles) == 0 {
+			return
+		}
+		if o.profiles == nil {
+			o.profiles = make(map[string]ProfileConfig, len(profiles))
+		}
+		for k := range profiles {
+			o.profiles[k] = profiles[k]
+		}
+	}
+}
+
+// WithProfileRegistry configures a pre-validated unified ProfileRegistry for OpenURI.
+func WithProfileRegistry(reg *ProfileRegistry) Option {
+	return func(o *uriOptions) {
+		o.profileRegistry = reg
 	}
 }
 
@@ -87,155 +127,71 @@ func WithGDriveRcloneConfig(confPath, remoteName string) Option {
 	}
 }
 
+func wrapURIParseError(op, rawURI string, err error) error {
+	if errors.Is(err, ErrUnsupportedScheme) {
+		return fmt.Errorf("%s %q: %w", op, RedactURL(rawURI), err)
+	}
+	return fmt.Errorf("%s %q: %w: %w", op, RedactURL(rawURI), err, ErrInvalidPath)
+}
+
 // ParseGDriveURI parses a gdrive:// URI into an optional account alias and normalized root path.
 //
 // Supported forms:
-//   - gdrive://dervgen/work/...             -> alias="", rootPath="dervgen/work/..."
-//   - gdrive://@archive_a/dervgen/work/...  -> alias="archive_a", rootPath="dervgen/work/..."
-//   - gdrive://archive_a@dervgen/work/...   -> alias="archive_a", rootPath="dervgen/work/..."
+//   - gdrive://workspace/work/...             -> alias="", rootPath="workspace/work/..."
+//   - gdrive://@archive_a/workspace/work/...  -> alias="archive_a", rootPath="workspace/work/..."
+//   - gdrive://archive_a@workspace/work/...   -> alias="archive_a", rootPath="workspace/work/..."
 //
-// Embedded passwords (gdrive://alias:secret@...) are strictly rejected with ErrInvalidPath.
+// Embedded passwords (gdrive://alias:secret@...) and traversal segments are strictly rejected.
 func ParseGDriveURI(rawURI string) (remoteAlias, rootPath string, err error) {
 	trimmed := strings.TrimSpace(rawURI)
 	if trimmed == "" {
 		return "", "", fmt.Errorf("empty gdrive uri: %w", ErrInvalidPath)
 	}
-	for i := 0; i < len(trimmed); i++ {
-		if trimmed[i] < 0x20 || trimmed[i] == 0x7f {
-			return "", "", fmt.Errorf("gdrive uri contains control character: %w", ErrInvalidPath)
-		}
-	}
-	parsed, err := url.Parse(trimmed)
+	parsed, err := ParseResourceURI(trimmed)
 	if err != nil {
-		return "", "", fmt.Errorf("parse gdrive uri %q: %w", RedactURL(rawURI), ErrInvalidPath)
+		return "", "", wrapURIParseError("parse gdrive uri", rawURI, err)
 	}
-	if !strings.EqualFold(parsed.Scheme, schemeGDrive) {
+	if parsed.Scheme != schemeGDrive {
 		return "", "", fmt.Errorf("expected gdrive scheme in %q: %w", RedactURL(rawURI), ErrUnsupportedScheme)
 	}
-	return parseGDriveParsedURL(parsed)
-}
-
-func parseGDriveParsedURL(parsed *url.URL) (remoteAlias, rootPath string, err error) {
-	if parsed.User != nil {
-		if _, hasPass := parsed.User.Password(); hasPass {
-			return "", "", fmt.Errorf("gdrive uri must not embed password or credentials: %w", ErrInvalidPath)
-		}
-		if parsed.User.Username() == "" {
-			// Canonical multi-account syntax: gdrive://@<alias>/dervgen/...
-			remoteAlias = strings.TrimSpace(parsed.Host)
-			if valErr := ValidateGDriveAlias(remoteAlias); valErr != nil {
-				return "", "", valErr
-			}
-			rootPath, err = cleanPathAllowEmpty(strings.Trim(parsed.Path, "/"))
-			if err != nil {
-				return "", "", fmt.Errorf("gdrive uri path: %w", err)
-			}
-			return remoteAlias, rootPath, nil
-		}
-		// Alternate alias syntax: gdrive://<alias>@dervgen/...
-		remoteAlias = strings.TrimSpace(parsed.User.Username())
-		if valErr := ValidateGDriveAlias(remoteAlias); valErr != nil {
-			return "", "", valErr
-		}
-		rootPath, err = cleanPathAllowEmpty(combineHostAndPath(parsed.Host, parsed.Path))
-		if err != nil {
-			return "", "", fmt.Errorf("gdrive uri path: %w", err)
-		}
-		return remoteAlias, rootPath, nil
-	}
-
-	rootPath, err = cleanPathAllowEmpty(combineHostAndPath(parsed.Host, parsed.Path))
-	if err != nil {
-		return "", "", fmt.Errorf("gdrive uri path: %w", err)
-	}
-	return "", rootPath, nil
+	return parsed.Profile, parsed.Path, nil
 }
 
 // ParentURI splits a VFS object URI into its parent directory URI and base filename
-// using POSIX path semantics while preserving scheme authority and gdrive://@<alias> routing.
+// using ResourceURI v1 POSIX path semantics while preserving @<profile> and container routing.
 func ParentURI(rawURI string) (parentURI, baseName string, err error) {
 	trimmed := strings.TrimSpace(rawURI)
 	if trimmed == "" {
 		return "", "", fmt.Errorf("empty uri: %w", ErrInvalidPath)
 	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil || parsed.Scheme == "" {
-		return "", "", fmt.Errorf("parse uri %q: %w", RedactURL(rawURI), ErrUnsupportedScheme)
+	parsed, err := ParseResourceURI(trimmed)
+	if err != nil {
+		return "", "", wrapURIParseError("parse uri", rawURI, err)
 	}
-	scheme := strings.ToLower(parsed.Scheme)
-
-	switch scheme {
-	case schemeGDrive:
-		alias, fullPath, parseErr := parseGDriveParsedURL(parsed)
-		if parseErr != nil {
-			return "", "", parseErr
-		}
-		if fullPath == "" {
-			return "", "", fmt.Errorf("gdrive uri %q has no file path: %w", RedactURL(rawURI), ErrInvalidPath)
-		}
-		baseName = path.Base(fullPath)
-		dir := path.Dir(fullPath)
-		if dir == "." {
-			dir = ""
-		}
-		if alias != "" {
-			if dir == "" {
-				return schemeGDrivePrefix + "@" + alias, baseName, nil
-			}
-			return schemeGDrivePrefix + "@" + alias + "/" + dir, baseName, nil
-		}
-		if dir == "" {
-			return schemeGDrivePrefix, baseName, nil
-		}
-		return schemeGDrivePrefix + dir, baseName, nil
-
-	case schemeFile:
-		if parsed.Host != "" && !strings.EqualFold(parsed.Host, "localhost") {
-			return "", "", fmt.Errorf("file uri %q has unsupported host %q: %w", RedactURL(rawURI), parsed.Host, ErrInvalidPath)
-		}
-		if parsed.Path == "" || parsed.Path == "/" {
-			return "", "", fmt.Errorf("file uri %q has no file path: %w", RedactURL(rawURI), ErrInvalidPath)
-		}
-		cleanP := path.Clean(parsed.Path)
-		baseName = path.Base(cleanP)
-		dir := path.Dir(cleanP)
-		return "file://" + dir, baseName, nil
-
-	case schemeS3, schemeMem, schemeHTTP, schemeHTTPS:
-		cleanP := strings.TrimLeft(path.Clean(parsed.Path), "/")
-		if cleanP == "" || cleanP == "." {
-			return "", "", fmt.Errorf("uri %q has no object key: %w", RedactURL(rawURI), ErrInvalidPath)
-		}
-		baseName = path.Base(cleanP)
-		dir := path.Dir(cleanP)
-		uCopy := *parsed
-		uCopy.RawPath = ""
-		if dir == "." || dir == "" {
-			uCopy.Path = ""
-		} else {
-			uCopy.Path = "/" + dir
-		}
-		return uCopy.String(), baseName, nil
-
-	default:
-		return "", "", fmt.Errorf("scheme %q: %w", parsed.Scheme, ErrUnsupportedScheme)
+	parent, base, err := parsed.Parent()
+	if err != nil {
+		return "", "", fmt.Errorf("parent uri %q: %w: %w", RedactURL(rawURI), err, ErrInvalidPath)
 	}
+	return parent, base, nil
 }
 
-// OpenURI constructs a unified FS instance from a URI such as:
+// OpenURI constructs a unified FS instance from a ResourceURI v1 string such as:
 //   - mem://[prefix]
 //   - file:///abs/root/dir
-//   - s3://bucket[/prefix]
-//   - gdrive://[@account/][folder/prefix]
+//   - s3://[@profile/]bucket[/prefix]
+//   - gdrive://[@profile/][folder/prefix]
 //   - http(s)://host[:port][/prefix]
+//
+// Embedded credentials, encoded traversal (%2e/%252e), forbidden vendor/region schemes,
+// unknown @<profile> references, and profile scheme mismatches all fail closed.
 func OpenURI(ctx context.Context, rawURI string, opts ...Option) (FS, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("open uri context: %w", err)
 	}
 	trimmed := strings.TrimSpace(rawURI)
-	parsed, err := url.Parse(trimmed)
-	if err != nil || parsed.Scheme == "" {
-		return nil, fmt.Errorf("parse uri %q: %w", RedactURL(rawURI), ErrUnsupportedScheme)
+	parsed, err := ParseResourceURI(trimmed)
+	if err != nil {
+		return nil, wrapURIParseError("open uri", rawURI, err)
 	}
 
 	cfg := &uriOptions{}
@@ -245,15 +201,11 @@ func OpenURI(ctx context.Context, rawURI string, opts ...Option) (FS, error) {
 		}
 	}
 
-	switch strings.ToLower(parsed.Scheme) {
+	switch parsed.Scheme {
 	case schemeMem:
-		prefix := combineHostAndPath(parsed.Host, parsed.Path)
-		return NewMemWithPrefix(prefix)
+		return NewMemWithPrefix(parsed.Path)
 
 	case schemeFile:
-		if parsed.Host != "" && !strings.EqualFold(parsed.Host, "localhost") {
-			return nil, fmt.Errorf("file uri %q has unsupported host %q: %w", RedactURL(rawURI), parsed.Host, ErrInvalidPath)
-		}
 		if cfg.readOnly {
 			return NewLocalReadOnly(parsed.Path)
 		}
@@ -263,38 +215,7 @@ func OpenURI(ctx context.Context, rawURI string, opts ...Option) (FS, error) {
 		return NewHTTP(trimmed, cfg.httpClient)
 
 	case schemeS3:
-		s3Cfg := S3Config{}
-		if cfg.s3Cfg != nil {
-			s3Cfg = *cfg.s3Cfg
-		}
-		if s3Cfg.HTTPClient == nil {
-			s3Cfg.HTTPClient = cfg.httpClient
-		}
-		if s3Cfg.Bucket == "" {
-			s3Cfg.Bucket = parsed.Host
-		}
-		if s3Cfg.Prefix == "" {
-			s3Cfg.Prefix = strings.Trim(parsed.Path, "/")
-		}
-		if s3Cfg.Endpoint == "" {
-			s3Cfg.Endpoint = os.Getenv("VFS_S3_ENDPOINT")
-		}
-		if !s3Cfg.PathStyle {
-			ps := strings.TrimSpace(os.Getenv("VFS_S3_PATH_STYLE"))
-			if strings.EqualFold(ps, "true") || ps == "1" {
-				s3Cfg.PathStyle = true
-			}
-		}
-		if s3Cfg.Region == "" {
-			s3Cfg.Region = os.Getenv("VFS_S3_REGION")
-		}
-		if s3Cfg.AccessKeyID == "" {
-			s3Cfg.AccessKeyID = firstNonEmptyEnv("VFS_S3_ACCESS_KEY", "AWS_ACCESS_KEY_ID")
-		}
-		if s3Cfg.SecretAccessKey == "" {
-			s3Cfg.SecretAccessKey = firstNonEmptyEnv("VFS_S3_SECRET_KEY", "AWS_SECRET_ACCESS_KEY")
-		}
-		return NewS3(s3Cfg)
+		return openS3FromURI(parsed, cfg)
 
 	case schemeGDrive:
 		return openGDriveFromURI(parsed, cfg)
@@ -304,11 +225,99 @@ func OpenURI(ctx context.Context, rawURI string, opts ...Option) (FS, error) {
 	}
 }
 
-func openGDriveFromURI(parsed *url.URL, cfg *uriOptions) (*GDrive, error) {
-	uriAlias, uriRootPath, err := parseGDriveParsedURL(parsed)
+func openS3FromURI(parsed ResourceURI, cfg *uriOptions) (*S3, error) {
+	if parsed.Profile != "" {
+		return openS3WithProfile(parsed, cfg)
+	}
+
+	s3Cfg := S3Config{}
+	if cfg.s3Cfg != nil {
+		s3Cfg = *cfg.s3Cfg
+	}
+	if s3Cfg.HTTPClient == nil {
+		s3Cfg.HTTPClient = cfg.httpClient
+	}
+	if s3Cfg.Bucket == "" {
+		s3Cfg.Bucket = parsed.Container
+	}
+	if s3Cfg.Prefix == "" {
+		s3Cfg.Prefix = parsed.Path
+	}
+	if s3Cfg.Endpoint == "" {
+		s3Cfg.Endpoint = os.Getenv("VFS_S3_ENDPOINT")
+	}
+	if !s3Cfg.PathStyle {
+		ps := strings.TrimSpace(os.Getenv("VFS_S3_PATH_STYLE"))
+		if strings.EqualFold(ps, "true") || ps == "1" {
+			s3Cfg.PathStyle = true
+		}
+	}
+	if s3Cfg.Region == "" {
+		s3Cfg.Region = os.Getenv("VFS_S3_REGION")
+	}
+	if s3Cfg.AccessKeyID == "" {
+		s3Cfg.AccessKeyID = firstNonEmptyEnv("VFS_S3_ACCESS_KEY", "AWS_ACCESS_KEY_ID")
+	}
+	if s3Cfg.SecretAccessKey == "" {
+		s3Cfg.SecretAccessKey = firstNonEmptyEnv("VFS_S3_SECRET_KEY", "AWS_SECRET_ACCESS_KEY")
+	}
+	return NewS3(s3Cfg)
+}
+
+func openS3WithProfile(parsed ResourceURI, cfg *uriOptions) (*S3, error) {
+	profileName := parsed.Profile
+
+	// Priority 1: explicit programmatic S3 profile map.
+	if profCfg, ok := cfg.s3Profiles[profileName]; ok {
+		s3Cfg := profCfg
+		s3Cfg.Profile = profileName
+		if s3Cfg.HTTPClient == nil {
+			if cfg.s3Cfg != nil && cfg.s3Cfg.HTTPClient != nil {
+				s3Cfg.HTTPClient = cfg.s3Cfg.HTTPClient
+			} else {
+				s3Cfg.HTTPClient = cfg.httpClient
+			}
+		}
+		if cfg.s3Cfg != nil {
+			if s3Cfg.MultipartThreshold == 0 {
+				s3Cfg.MultipartThreshold = cfg.s3Cfg.MultipartThreshold
+			}
+			if s3Cfg.MultipartPartSize == 0 {
+				s3Cfg.MultipartPartSize = cfg.s3Cfg.MultipartPartSize
+			}
+		}
+		s3Cfg.Bucket = parsed.Container
+		s3Cfg.Prefix = parsed.Path
+		return NewS3(s3Cfg)
+	}
+
+	// Priority 2: unified ProfileRegistry (VFS_PROFILES_FILE -> VFS_PROFILES_JSON -> WithProfileRegistry -> WithProfiles).
+	reg, err := resolveMergedProfileRegistry(cfg)
 	if err != nil {
 		return nil, err
 	}
+	prof, lookupErr := reg.Lookup(profileName, schemeS3)
+	if lookupErr != nil {
+		if errors.Is(lookupErr, ErrProfileNotFound) {
+			if _, isGDrive := cfg.gdriveAccounts[profileName]; isGDrive {
+				return nil, fmt.Errorf("profile %q declares scheme %q, cannot use with %q: %w", profileName, schemeGDrive, schemeS3, ErrProfileSchemeMismatch)
+			}
+		}
+		return nil, lookupErr
+	}
+
+	s3Cfg, err := resolveS3ProfileConfig(profileName, prof, cfg.s3Cfg, cfg.httpClient)
+	if err != nil {
+		return nil, err
+	}
+	s3Cfg.Bucket = parsed.Container
+	s3Cfg.Prefix = parsed.Path
+	return NewS3(s3Cfg)
+}
+
+func openGDriveFromURI(parsed ResourceURI, cfg *uriOptions) (*GDrive, error) {
+	uriAlias := parsed.Profile
+	uriRootPath := parsed.Path
 
 	gdCfg := GDriveConfig{}
 	if cfg.gdriveCfg != nil {
@@ -318,10 +327,9 @@ func openGDriveFromURI(parsed *url.URL, cfg *uriOptions) (*GDrive, error) {
 		gdCfg.RemoteAlias = uriAlias
 	}
 
-	// Priority 1: programmatic account map for explicit @<alias> (or default remote when configured).
-	lookupAlias := uriAlias
-	if lookupAlias != "" {
-		if acctCfg, ok := cfg.gdriveAccounts[lookupAlias]; ok {
+	// Priority 1: programmatic account map for explicit @<alias>.
+	if uriAlias != "" {
+		if acctCfg, ok := cfg.gdriveAccounts[uriAlias]; ok {
 			mergeGDriveAccountConfig(&gdCfg, acctCfg)
 		}
 	}
@@ -348,8 +356,29 @@ func openGDriveFromURI(parsed *url.URL, cfg *uriOptions) (*GDrive, error) {
 	}
 
 	if uriAlias != "" {
-		// Explicit @<alias> resolution: rclone.conf [alias] -> VFS_GDRIVE_ACCOUNTS_JSON[alias].
-		// NEG-162-01: Never silently fall back to default account credentials when @<alias> is absent.
+		// Priority 2: unified ProfileRegistry (fail closed on scheme mismatch).
+		if gdCfg.TokenSource == nil {
+			reg, regErr := resolveMergedProfileRegistry(cfg)
+			if regErr != nil {
+				return nil, regErr
+			}
+			prof, lookupErr := reg.Lookup(uriAlias, schemeGDrive)
+			if lookupErr == nil {
+				resolvedCfg, profErr := resolveGDriveProfileConfig(uriAlias, prof, cfg.gdriveCfg, cfg.httpClient, rclonePath)
+				if profErr != nil {
+					return nil, profErr
+				}
+				resolvedCfg.RootPath = gdCfg.RootPath
+				gdCfg = resolvedCfg
+			} else if !errors.Is(lookupErr, ErrProfileNotFound) {
+				return nil, lookupErr
+			} else if _, isS3 := cfg.s3Profiles[uriAlias]; isS3 {
+				return nil, fmt.Errorf("profile %q declares scheme %q, cannot use with %q: %w", uriAlias, schemeS3, schemeGDrive, ErrProfileSchemeMismatch)
+			}
+		}
+
+		// Priority 3/4: legacy rclone.conf [alias] -> VFS_GDRIVE_ACCOUNTS_JSON[alias].
+		// NEG-162-01 / NEG-339-02: Never silently fall back to default account credentials when @<alias> is absent.
 		if gdCfg.TokenSource == nil && rclonePath != "" {
 			ts, rootID, loadErr := LoadRcloneGDriveToken(rclonePath, uriAlias)
 			if loadErr == nil {
@@ -382,7 +411,7 @@ func openGDriveFromURI(parsed *url.URL, cfg *uriOptions) (*GDrive, error) {
 			}
 		}
 		if gdCfg.TokenSource == nil {
-			return nil, fmt.Errorf("gdrive account alias %q not found in configured credentials: %w", uriAlias, ErrNotFound)
+			return nil, fmt.Errorf("gdrive account profile %q not found in configured credentials: %w: %w", uriAlias, ErrProfileNotFound, ErrNotFound)
 		}
 	} else {
 		// Default single-account backward-compatible path.
@@ -484,21 +513,6 @@ func mergeGDriveAccountConfig(dst *GDriveConfig, src GDriveConfig) {
 	}
 	if dst.FileCacheTTL == 0 && src.FileCacheTTL != 0 {
 		dst.FileCacheTTL = src.FileCacheTTL
-	}
-}
-
-func combineHostAndPath(host, rawPath string) string {
-	h := strings.Trim(host, "/")
-	p := strings.Trim(rawPath, "/")
-	switch {
-	case h == "" && p == "":
-		return ""
-	case h == "":
-		return p
-	case p == "":
-		return h
-	default:
-		return h + "/" + p
 	}
 }
 
