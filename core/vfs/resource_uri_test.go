@@ -3,10 +3,11 @@ package vfs
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
-func TestResourceURIGoldenValidVectorsV01ToV30(t *testing.T) {
+func TestResourceURIGoldenValidVectorsV01ToV32(t *testing.T) {
 	cases := []struct {
 		id        string
 		input     string
@@ -394,10 +395,42 @@ func TestResourceURIGoldenValidVectorsV01ToV30(t *testing.T) {
 			basename:  "item.vdb",
 			redacted:  "s3://@acct_01-cn/my-bucket/dir/item.vdb?colorspace=linear#/grids/density",
 		},
+		{
+			id:        "V31_https_s3_sigv4_presigned_encoded_slash",
+			input:     "https://minio.internal:9000/vfx-data/shot01.exr?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261228%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=deadbeef99",
+			scheme:    "https",
+			container: "minio.internal:9000",
+			path:      "vfx-data/shot01.exr",
+			query: map[string]string{
+				"X-Amz-Algorithm":  "AWS4-HMAC-SHA256",
+				"X-Amz-Credential": "AKIAIOSFODNN7EXAMPLE%2F20261228%2Fus-east-1%2Fs3%2Faws4_request",
+				"X-Amz-Signature":  "deadbeef99",
+			},
+			canonical: "https://minio.internal:9000/vfx-data/shot01.exr?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261228%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=deadbeef99",
+			parent:    "https://minio.internal:9000/vfx-data",
+			basename:  "shot01.exr",
+			redacted:  "https://minio.internal:9000/vfx-data/shot01.exr?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=REDACTED&X-Amz-Signature=REDACTED",
+		},
+		{
+			id:        "V32_https_gcs_v4_presigned_and_valueless_flag",
+			input:     "https://storage.googleapis.com/vfx-bucket/scene.vdb?uploads&X-Goog-Credential=sa%40proj.iam%2F20261228%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Signature=cafebabe",
+			scheme:    "https",
+			container: "storage.googleapis.com",
+			path:      "vfx-bucket/scene.vdb",
+			query: map[string]string{
+				"X-Goog-Credential": "sa%40proj.iam%2F20261228%2Fauto%2Fstorage%2Fgoog4_request",
+				"X-Goog-Signature":  "cafebabe",
+				"uploads":           "",
+			},
+			canonical: "https://storage.googleapis.com/vfx-bucket/scene.vdb?uploads&X-Goog-Credential=sa%40proj.iam%2F20261228%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Signature=cafebabe",
+			parent:    "https://storage.googleapis.com/vfx-bucket",
+			basename:  "scene.vdb",
+			redacted:  "https://storage.googleapis.com/vfx-bucket/scene.vdb?uploads&X-Goog-Credential=REDACTED&X-Goog-Signature=REDACTED",
+		},
 	}
 
-	if len(cases) != 30 {
-		t.Fatalf("expected 30 valid golden vectors, got %d", len(cases))
+	if len(cases) != 32 {
+		t.Fatalf("expected 32 valid golden vectors, got %d", len(cases))
 	}
 
 	for _, tc := range cases {
@@ -438,7 +471,7 @@ func TestResourceURIGoldenValidVectorsV01ToV30(t *testing.T) {
 	}
 }
 
-func TestResourceURIGoldenInvalidVectorsN01ToN36(t *testing.T) {
+func TestResourceURIGoldenInvalidVectorsN01ToN40(t *testing.T) {
 	cases := []struct {
 		id      string
 		input   string
@@ -480,10 +513,14 @@ func TestResourceURIGoldenInvalidVectorsN01ToN36(t *testing.T) {
 		{"N34_encoded_slash_in_fragment", "vault://assets/pack.zip#/textures/..%2fsecret.exr", ErrEncodedTraversal},
 		{"N35_missing_share_on_smb", "smb://@nas-bj/", ErrMissingContainer},
 		{"N36_invalid_selector_value_space", "vault://assets/hero_mech?lod=bad value", ErrInvalidSelector},
+		{"N37_profile_prefix_embedded_credentials", "s3://@prod/user:secret@bucket/obj.exr", ErrEmbeddedCredentials},
+		{"N38_triple_encoded_traversal", "vault://assets/%25252e%25252e/secret.usd", ErrEncodedTraversal},
+		{"N39_no_slash_userinfo_authority", "s3://user@bucket", ErrEmbeddedCredentials},
+		{"N40_encoded_traversal_in_non_passthrough_query", "vault://assets/hero_mech?variant=..%2fsecret", ErrEncodedTraversal},
 	}
 
-	if len(cases) != 36 {
-		t.Fatalf("expected 36 invalid golden vectors, got %d", len(cases))
+	if len(cases) != 40 {
+		t.Fatalf("expected 40 invalid golden vectors, got %d", len(cases))
 	}
 
 	for _, tc := range cases {
@@ -496,5 +533,25 @@ func TestResourceURIGoldenInvalidVectorsN01ToN36(t *testing.T) {
 				t.Fatalf("ValidateResourceURI(%q) error mismatch: got %v, want %v", tc.input, err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestResourceURI_EmbeddedCredentialsNeverEchoedInError(t *testing.T) {
+	cases := []struct {
+		uri    string
+		secret string
+	}{
+		{"https://ghp_secret@host.example.com/path/asset.exr", "ghp_secret"},
+		{"s3://@prod/user:topsecret@bucket/obj.exr", "topsecret"},
+		{"s3://ak_leak:sk_leak@bucket/obj.exr", "sk_leak"},
+	}
+	for _, tc := range cases {
+		_, err := ParseResourceURI(tc.uri)
+		if !errors.Is(err, ErrEmbeddedCredentials) {
+			t.Fatalf("ParseResourceURI(%q) err=%v, want ErrEmbeddedCredentials", tc.uri, err)
+		}
+		if strings.Contains(err.Error(), tc.secret) {
+			t.Fatalf("ParseResourceURI(%q) leaked secret %q in error: %v", tc.uri, tc.secret, err)
+		}
 	}
 }

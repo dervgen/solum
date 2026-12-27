@@ -179,7 +179,6 @@ func TestOpenURI_MultiProfileS3EnvJSONAndFile(t *testing.T) {
 	// 2. VFS_PROFILES_FILE with {"profiles": {...}} wrapper + colon-format env credentials.
 	t.Setenv("TEST_COLON_CREDS", "AK_BCE_BJ:SK_BCE_BJ")
 	profilesDoc := fmt.Sprintf(`{
-		"schema_version": "1.0.0",
 		"profiles": {
 			"bce-bj": {
 				"scheme": "s3",
@@ -413,13 +412,69 @@ func TestOpenURI_NEG33902_FailClosedProbes(t *testing.T) {
 		t.Fatalf("expected ErrPermission for unset env credentials_ref, got %v", err)
 	}
 
-	// 7. Legacy non-profile s3://bucket/prefix still works with VFS_S3_* backwards compatibility.
-	legacyS3, err := OpenURI(ctx, "s3://legacy-bucket/prefix")
+	// 7. Legacy non-profile s3://bucket/prefix still works with VFS_S3_* backwards compatibility,
+	//    and URI bucket/prefix override defaults in WithS3Config consistently (P2-6).
+	legacyS3, err := OpenURI(ctx, "s3://legacy-bucket/prefix", WithS3Config(S3Config{
+		Bucket: "stale-bucket",
+		Prefix: "stale-prefix",
+	}))
 	if err != nil {
 		t.Fatalf("legacy s3:// should remain backwards compatible: %v", err)
 	}
 	if got := legacyS3.URI("item.exr"); got != "s3://legacy-bucket/prefix/item.exr" {
 		t.Fatalf("legacyS3.URI = %q", got)
+	}
+
+	// 8. P1-2: WithGDriveConfig(defaultCfg) containing a default TokenSource/RootFolderID/RemoteAlias
+	//    MUST NOT hijack or silently satisfy a named @profile URI.
+	defaultGDCfg := WithGDriveConfig(GDriveConfig{
+		TokenSource:  StaticToken("tok-default-cfg-must-not-hijack"),
+		RootFolderID: "default-root-must-not-leak",
+		RemoteAlias:  "default-alias",
+	})
+	if _, err := OpenURI(ctx, "gdrive://@unknown-gd/workspace/prefix", defaultGDCfg); !errors.Is(err, ErrProfileNotFound) || !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrProfileNotFound+ErrNotFound for @unknown-gd even with default WithGDriveConfig, got %v", err)
+	}
+	if _, err := OpenURI(ctx, "gdrive://@bce-bj/workspace/prefix", defaultGDCfg); !errors.Is(err, ErrProfileSchemeMismatch) {
+		t.Fatalf("expected ErrProfileSchemeMismatch for gdrive://@bce-bj even with default WithGDriveConfig, got %v", err)
+	}
+	namedGD, err := OpenURI(ctx, "gdrive://@drive-prod/workspace/shot01", defaultGDCfg)
+	if err != nil {
+		t.Fatalf("OpenURI @drive-prod with default WithGDriveConfig: %v", err)
+	}
+	gdImpl, ok := namedGD.(*GDrive)
+	if !ok {
+		t.Fatalf("expected *GDrive, got %T", namedGD)
+	}
+	if gdImpl.remoteAlias != "drive-prod" {
+		t.Fatalf("expected remoteAlias=drive-prod, got %q", gdImpl.remoteAlias)
+	}
+	if gdImpl.rootFolderID == "default-root-must-not-leak" {
+		t.Fatalf("default WithGDriveConfig RootFolderID leaked into @drive-prod")
+	}
+	tok, tokErr := gdImpl.tokenSource.Token(ctx)
+	if tokErr != nil || tok != "tok-drive-prod" {
+		t.Fatalf("expected @drive-prod token 'tok-drive-prod', got (%q, %v)", tok, tokErr)
+	}
+
+	// 9. P2-6: Ambiguous {"profiles": {...}} wrapper combined with sibling keys MUST fail closed.
+	for _, ambiguous := range []string{
+		`{"profiles":{"bce-bj":{"scheme":"s3"}},"sibling":{"scheme":"s3"}}`,
+		`{"schema_version":"1.0.0","profiles":{"bce-bj":{"scheme":"s3"}}}`,
+	} {
+		if _, err := ParseProfilesJSON(ambiguous); !errors.Is(err, ErrInvalidURI) {
+			t.Fatalf("ParseProfilesJSON(%s) expected ErrInvalidURI, got %v", ambiguous, err)
+		}
+	}
+
+	// 10. P0-1: OpenURI accepts real SigV4 / GCS V4 presigned HTTPS URLs containing %2F and valueless flags.
+	for _, presigned := range []string{
+		"https://minio.internal:9000/vfx-data/shot01.exr?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261228%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=deadbeef99",
+		"https://storage.googleapis.com/vfx-bucket/scene.vdb?uploads&X-Goog-Credential=sa%40proj.iam%2F20261228%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Signature=cafebabe",
+	} {
+		if _, err := OpenURI(ctx, presigned); err != nil {
+			t.Fatalf("OpenURI(%q) unexpectedly rejected valid presigned URL: %v", presigned, err)
+		}
 	}
 }
 

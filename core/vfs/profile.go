@@ -135,10 +135,14 @@ func ParseProfilesJSON(raw string) (*ProfileRegistry, error) {
 			Scheme string `json:"scheme"`
 		}
 		if err := json.Unmarshal(wrapped, &probe); err == nil && strings.TrimSpace(probe.Scheme) == "" {
-			var unwrapped map[string]json.RawMessage
-			if err := json.Unmarshal(wrapped, &unwrapped); err == nil {
-				rawEntries = unwrapped
+			if len(top) > 1 {
+				return nil, fmt.Errorf("profiles json wrapper %q must not be combined with sibling keys: %w", profilesWrapperKey, ErrInvalidURI)
 			}
+			var unwrapped map[string]json.RawMessage
+			if err := json.Unmarshal(wrapped, &unwrapped); err != nil {
+				return nil, fmt.Errorf("parse %q wrapper object: %w: %w", profilesWrapperKey, err, ErrInvalidURI)
+			}
+			rawEntries = unwrapped
 		}
 	}
 
@@ -377,9 +381,6 @@ func resolveGDriveProfileConfig(
 		}
 		if out.UploadBaseURL == "" {
 			out.UploadBaseURL = base.UploadBaseURL
-		}
-		if out.RootFolderID == "" {
-			out.RootFolderID = base.RootFolderID
 		}
 		out.ResumableChunkSize = base.ResumableChunkSize
 		out.RetryInitialDelay = base.RetryInitialDelay

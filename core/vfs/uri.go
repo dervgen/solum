@@ -237,10 +237,10 @@ func openS3FromURI(parsed ResourceURI, cfg *uriOptions) (*S3, error) {
 	if s3Cfg.HTTPClient == nil {
 		s3Cfg.HTTPClient = cfg.httpClient
 	}
-	if s3Cfg.Bucket == "" {
+	if parsed.Container != "" {
 		s3Cfg.Bucket = parsed.Container
 	}
-	if s3Cfg.Prefix == "" {
+	if parsed.Path != "" {
 		s3Cfg.Prefix = parsed.Path
 	}
 	if s3Cfg.Endpoint == "" {
@@ -319,33 +319,6 @@ func openGDriveFromURI(parsed ResourceURI, cfg *uriOptions) (*GDrive, error) {
 	uriAlias := parsed.Profile
 	uriRootPath := parsed.Path
 
-	gdCfg := GDriveConfig{}
-	if cfg.gdriveCfg != nil {
-		gdCfg = *cfg.gdriveCfg
-	}
-	if gdCfg.RemoteAlias == "" {
-		gdCfg.RemoteAlias = uriAlias
-	}
-
-	// Priority 1: programmatic account map for explicit @<alias>.
-	if uriAlias != "" {
-		if acctCfg, ok := cfg.gdriveAccounts[uriAlias]; ok {
-			mergeGDriveAccountConfig(&gdCfg, acctCfg)
-		}
-	}
-
-	if gdCfg.HTTPClient == nil {
-		gdCfg.HTTPClient = cfg.httpClient
-	}
-	if gdCfg.RootPath == "" {
-		gdCfg.RootPath = uriRootPath
-	}
-
-	// Only apply single-account TokenSource option when URI did not explicitly target a named @<alias>.
-	if uriAlias == "" && gdCfg.TokenSource == nil {
-		gdCfg.TokenSource = cfg.gdriveTokenSource
-	}
-
 	rclonePath := strings.TrimSpace(cfg.rcloneConfPath)
 	if rclonePath == "" {
 		rclonePath = strings.TrimSpace(os.Getenv("VFS_GDRIVE_RCLONE_CONF"))
@@ -353,6 +326,44 @@ func openGDriveFromURI(parsed ResourceURI, cfg *uriOptions) (*GDrive, error) {
 	rcloneRemote := strings.TrimSpace(cfg.rcloneRemoteName)
 	if rcloneRemote == "" {
 		rcloneRemote = strings.TrimSpace(os.Getenv("VFS_GDRIVE_RCLONE_REMOTE"))
+	}
+
+	gdCfg := GDriveConfig{}
+	if uriAlias != "" {
+		// Named @<profile> URIs inherit only transport/tuning defaults from cfg.gdriveCfg;
+		// NEVER inherit default TokenSource, RootFolderID, or RemoteAlias.
+		if cfg.gdriveCfg != nil {
+			gdCfg.HTTPClient = cfg.gdriveCfg.HTTPClient
+			gdCfg.BaseURL = cfg.gdriveCfg.BaseURL
+			gdCfg.UploadBaseURL = cfg.gdriveCfg.UploadBaseURL
+			gdCfg.ResumableChunkSize = cfg.gdriveCfg.ResumableChunkSize
+			gdCfg.RetryInitialDelay = cfg.gdriveCfg.RetryInitialDelay
+			gdCfg.RetryMaxDelay = cfg.gdriveCfg.RetryMaxDelay
+			gdCfg.FileCacheTTL = cfg.gdriveCfg.FileCacheTTL
+		}
+		gdCfg.RemoteAlias = uriAlias
+		gdCfg.RootPath = uriRootPath
+
+		// Priority 1: programmatic account map for explicit @<alias>.
+		if acctCfg, ok := cfg.gdriveAccounts[uriAlias]; ok {
+			mergeGDriveAccountConfig(&gdCfg, acctCfg)
+		}
+		if gdCfg.HTTPClient == nil {
+			gdCfg.HTTPClient = cfg.httpClient
+		}
+	} else {
+		if cfg.gdriveCfg != nil {
+			gdCfg = *cfg.gdriveCfg
+		}
+		if gdCfg.HTTPClient == nil {
+			gdCfg.HTTPClient = cfg.httpClient
+		}
+		if gdCfg.RootPath == "" {
+			gdCfg.RootPath = uriRootPath
+		}
+		if gdCfg.TokenSource == nil {
+			gdCfg.TokenSource = cfg.gdriveTokenSource
+		}
 	}
 
 	if uriAlias != "" {
