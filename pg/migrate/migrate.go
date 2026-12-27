@@ -198,7 +198,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			defer cancel()
 			if _, resetErr := conn.Exec(resetCtx, "RESET lock_timeout"); resetErr != nil {
 				poisoned = true
-				slog.Warn("migrate failed to reset lock_timeout; discarding pooled connection", "error", resetErr)
+				slog.WarnContext(resetCtx, "migrate failed to reset lock_timeout; discarding pooled connection", "error", resetErr)
 			}
 		}()
 	}
@@ -219,7 +219,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		defer cancel()
 		if _, unlockErr := conn.Exec(unlockCtx, "SELECT pg_advisory_unlock($1)", lockID); unlockErr != nil {
 			poisoned = true
-			slog.Warn("migrate failed to release advisory lock; discarding pooled connection", "lock_id", lockID, "error", unlockErr)
+			slog.WarnContext(unlockCtx, "migrate failed to release advisory lock; discarding pooled connection", "lock_id", lockID, "error", unlockErr)
 		}
 	}()
 

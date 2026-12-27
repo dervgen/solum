@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dervgen/solum/core/netguard"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -55,6 +56,15 @@ func WithHTTPClient(client *http.Client) JWKSOption {
 	}
 }
 
+// WithSSRFPolicy overrides the default core/netguard SSRF policy applied to the
+// JWKS HTTP client (which defaults to AllowPrivate: true while unconditionally
+// blocking cloud metadata, link-local, multicast, and IPv6 transition ranges).
+func WithSSRFPolicy(policy netguard.Policy) JWKSOption {
+	return func(c *JWKSCache) {
+		c.client = netguard.NewSafeHTTPClient(defaultJWKSHTTPTimeout, policy)
+	}
+}
+
 // JWKSCache fetches and caches RSA public keys from an OIDC/OAuth2 JWKS endpoint.
 // It supports lazy initial loading (resilient when Passport boots concurrently),
 // throttled on-demand key rotation refresh on unknown kid, and deterministic
@@ -89,7 +99,7 @@ func NewJWKSCache(jwksURL string, opts ...JWKSOption) *JWKSCache {
 		bgCtx:           bgCtx,
 		bgCancel:        bgCancel,
 		keys:            make(map[string]*rsa.PublicKey),
-		client:          &http.Client{Timeout: defaultJWKSHTTPTimeout},
+		client:          netguard.NewSafeHTTPClient(defaultJWKSHTTPTimeout, netguard.Policy{AllowPrivate: true}),
 		stopCh:          make(chan struct{}),
 		jwksURL:         jwksURL,
 		refreshInterval: defaultJWKSRefreshInterval,
