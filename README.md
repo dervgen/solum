@@ -8,8 +8,11 @@ Solum is Go's counterpart to `aether` (C++20 Layer 0) and `tecton` (TypeScript/R
 
 | Module | Import Path | External Dependencies | Role |
 |---|---|---|---|
-| `core` | `github.com/dervgen/solum/core` | **0 (Go stdlib only)** | Atomic files, backoff, clock, coord, deviceauth, diskfree, envelope, errors, gitx, grafana, health, httpmw, httpx, i18n, loki, nodelabels, pool, pprof, reconcile, redact, runtimeguard, shutdown, spa, uuidv7, vfs, audit |
-| `server` | `github.com/dervgen/solum/server` | Pure `net/http` + pgx/v5, go-redis, jwt, OTel, Prometheus (**0 Gin, 0 Pion**) | Production backend primitives (`authmw`, `config`, `eventsource`, `feature`, `httpclient`, `log`, `metrics`, `migrate`, `oidcsso`, `otel`, `postgres`, `ratelimit`, `redis`, `auditpg`) |
+| `core` | `github.com/dervgen/solum/core` | **0 (Go stdlib only)** | Atomic files, audit, backoff, clock, coord, deviceauth, diskfree, envelope, errors, gitx, grafana, health, httpmw, httpx, i18n, loki, metrics, netguard, nodelabels, pool, pprof, reconcile, redact, runtimeguard, shutdown, spa, trace, uuidv7, vfs |
+| `otel` | `github.com/dervgen/solum/otel` | `solum/core` + OpenTelemetry SDK + Prometheus (**0 Gin**) | OpenTelemetry Trace/Metric provider lifecycle, W3C `traceparent` propagation, Prometheus exporter |
+| `pg` | `github.com/dervgen/solum/pg` | `solum/core` + `pgx/v5` | PostgreSQL pool helper, transactional retries, advisory-locked `migrate`, `auditpg`, and `pgtest` |
+| `redis` | `github.com/dervgen/solum/redis` | `solum/core` + `go-redis/v9` | Redis client lifecycle, health monitor, `revocation` checker, and `redistest` |
+| `server` | `github.com/dervgen/solum/server` | Pure `net/http` + `jwt/v5`, OTel, Prometheus (**0 Gin, 0 Pion, 0 PG/Redis**) | Production HTTP backend primitives (`authmw`, `config`, `eventsource`, `feature`, `httpclient`, `log`, `metrics`, `oidcsso`, `ratelimit`) |
 | `gin` | `github.com/dervgen/solum/gin` | `gin-gonic/gin` + `solum/{core,server}` | Thin Gin middleware/handler adapters |
 | `rtc` | `github.com/dervgen/solum/rtc` | `pion/webrtc/v4` | WebRTC helpers |
 | `pakvfs` | `github.com/dervgen/solum/pakvfs` | `solum/core/vfs` + `zstd` + `lz4` | `.pak` archive virtual filesystem |

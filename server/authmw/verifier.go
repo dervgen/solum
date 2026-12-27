@@ -47,14 +47,17 @@ func (f RevocationCheckFunc) IsRevoked(ctx context.Context, tokenSHA256, subject
 
 // Config configures JWT/JWKS authentication.
 type Config struct {
-	Revocation           RevocationChecker
-	JWKS                 *JWKSCache
-	JWKSURL              string
-	Issuer               string
-	Audience             string
-	JWTSecret            []byte
-	SkipPaths            []string
-	DisableHMACWhenJWKS  bool
+	Revocation RevocationChecker
+	JWKS       *JWKSCache
+	JWKSURL    string
+	Issuer     string
+	Audience   string
+	JWTSecret  []byte
+	SkipPaths  []string
+	// Deprecated: HMAC fallback when JWKS is configured is already disabled by default
+	// (fail-closed). Leave AllowHMACWhenJWKS false instead of setting this field.
+	DisableHMACWhenJWKS bool
+	// AllowHMACWhenJWKS explicitly opts in to HMAC fallback when JWKS is also configured (default: false, fail-closed).
 	AllowHMACWhenJWKS    bool
 	RequireAudience      bool
 	AllowMissingAudience bool

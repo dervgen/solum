@@ -2,24 +2,28 @@ package redact
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 )
 
-func TestRedactorGraftTokensAndHyphenatedKeys(t *testing.T) {
+func TestRedactorCustomPatternsAndHyphenatedKeys(t *testing.T) {
 	r := NewRedactor()
+	r.RegisterPatterns(
+		PatternRule{Pattern: regexp.MustCompile(`\bapp_tok_[A-Za-z0-9_-]{12,}\b`)},
+		PatternRule{Pattern: regexp.MustCompile(`\bapp_sec_[A-Za-z0-9_]{12,}\b`), Replacement: "app_sec_" + redactedMarker},
+	)
 	samples := []string{
-		"tok=gagt1_abcdef1234567890",
-		"plg=gplg1_abcdef1234567890",
-		"key=gkey1_abcdef1234567890",
-		"figma=figd_1234567890abcdef",
-		"meshy=msy_1234567890abcdef",
-		"tripo=tsk_AbCdEf1234567890XyZw",
+		"tok=app_tok_abcdef1234567890",
+		"sec=app_sec_1234567890abcdef",
+		"figma=figd_AbCdEf1234567890XyZw",
+		"meshy=msy_AbCdEf1234567890XyZw",
+		"tripo=tsk_AbCdEf1234567890XyZw1234",
 		`{"api-key":"my-super-secret-value"}`,
 		`{"deviceCode":"dc_secret_value_123"}`,
 		`{"xApiKey":"xapi_secret_value_123"}`,
-		`{"databaseUrl":"postgres://u:p@host/db"}`,
-		"connect postgres://alice:superpass@db.internal:5432/app",
+		`{"databaseUrl":"postgres://user:superpass@host/db"}`,
+		"connect postgres://admin:superpass@db.internal:5432/app",
 	}
 	for _, s := range samples {
 		out := r.RedactString(s)
@@ -31,7 +35,7 @@ func TestRedactorGraftTokensAndHyphenatedKeys(t *testing.T) {
 			strings.Contains(out, "dc_secret_value_123") ||
 			strings.Contains(out, "xapi_secret_value_123") ||
 			strings.Contains(out, "superpass") ||
-			strings.Contains(out, "postgres://u:p@host/db") {
+			strings.Contains(out, "postgres://user:superpass@host/db") {
 			t.Errorf("RedactString(%q) leaked or failed to redact: %q", s, out)
 		}
 	}

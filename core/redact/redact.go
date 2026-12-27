@@ -22,14 +22,8 @@ const sensitiveKeyPattern = `(?:(?:[a-z0-9_-]*[_-])?(?:access_token|refresh_toke
 var (
 	reGitHubToken           = regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{8,}\b`)
 	reGitHubPAT             = regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{12,}\b`)
-	reGraftClientSecret     = regexp.MustCompile(`\bgcs_[A-Za-z0-9_]{12,}\b`)
-	reGraftAgentToken       = regexp.MustCompile(`\b(?:gagt1|gplg1|gkey1)_[A-Za-z0-9_-]{12,}\b`)
 	rePluginVendorToken     = regexp.MustCompile(`\b(?:(?:figd|msy)_[A-Za-z0-9_-]{12,}|tsk_[A-Za-z0-9-]{20,})\b`)
 	reDSNUserinfo           = regexp.MustCompile(`(?i)\b((?:postgres(?:ql)?|mysql|rediss?|mongodb(?:\+srv)?|amqps?)://)[^:@/\s"']*:[^@/\s"']*@`)
-	reGraftAccessToken      = regexp.MustCompile(`\bgrft1\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
-	reGraftRefreshToken     = regexp.MustCompile(`\bgrftr1_[A-Za-z0-9_-]{16,}\b`)
-	reGraftAuthCode         = regexp.MustCompile(`\b(?:code|rdt)_[a-fA-F0-9]{16,}\b`)
-	reOIDCCookie            = regexp.MustCompile(`(?i)\b(graft_oidc_(?:sess|tx)(?:=|%3d))([^;&\s"']+)`)
 	reGoogleADCToken        = regexp.MustCompile(`\b(?:ya29\.[A-Za-z0-9\-._~+/]+=*|1(?://|%2[fF]%2[fF])[A-Za-z0-9\-._~+/]{12,})`)
 	reJWT                   = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
 	reGoogleAPIKey          = regexp.MustCompile(`\bAIza[0-9A-Za-z\-_]{35}\b`)
@@ -114,12 +108,46 @@ type secretGroup struct {
 	variants []string
 }
 
+// PatternRule defines an application-supplied regular-expression redaction rule.
+// When Replacement is empty, matches are replaced with "[REDACTED]".
+type PatternRule struct {
+	Pattern     *regexp.Regexp
+	Replacement string
+}
+
 // Redactor scrubs credentials, tokens, passphrases, and PEM private keys from logs and telemetry payloads.
 type Redactor struct {
 	pinned   []string
 	groups   []secretGroup
 	literals []string
+	patterns []PatternRule
 	mu       sync.RWMutex
+}
+
+// RegisterPatterns appends custom compiled regular-expression redaction rules to r.
+// Nil patterns are ignored. Replacement defaults to "[REDACTED]" when empty.
+func (r *Redactor) RegisterPatterns(rules ...PatternRule) {
+	if r == nil || len(rules) == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	next := make([]PatternRule, len(r.patterns), len(r.patterns)+len(rules))
+	copy(next, r.patterns)
+	added := false
+	for _, rule := range rules {
+		if rule.Pattern == nil {
+			continue
+		}
+		if rule.Replacement == "" {
+			rule.Replacement = redactedMarker
+		}
+		next = append(next, rule)
+		added = true
+	}
+	if added {
+		r.patterns = next
+	}
 }
 
 // NewRedactor constructs a Redactor preloaded with any pinned startup secret literals.
@@ -272,14 +300,8 @@ func (r *Redactor) RedactString(s string) string {
 	out = rePEMPrivateKey.ReplaceAllString(out, redactedMarker)
 	out = reGitHubPAT.ReplaceAllString(out, "github_pat_"+redactedMarker)
 	out = reGitHubToken.ReplaceAllString(out, redactedMarker)
-	out = reGraftClientSecret.ReplaceAllString(out, "gcs_"+redactedMarker)
-	out = reGraftAgentToken.ReplaceAllString(out, redactedMarker)
 	out = rePluginVendorToken.ReplaceAllString(out, redactedMarker)
 	out = reDSNUserinfo.ReplaceAllString(out, "${1}"+redactedMarker+"@")
-	out = reGraftAccessToken.ReplaceAllString(out, "grft1."+redactedMarker)
-	out = reGraftRefreshToken.ReplaceAllString(out, "grftr1_"+redactedMarker)
-	out = reGraftAuthCode.ReplaceAllString(out, redactedMarker)
-	out = reOIDCCookie.ReplaceAllString(out, "${1}"+redactedMarker)
 	out = reGoogleADCToken.ReplaceAllString(out, redactedMarker)
 	out = reJWT.ReplaceAllString(out, redactedMarker)
 	out = reGoogleAPIKey.ReplaceAllString(out, redactedMarker)
@@ -301,7 +323,11 @@ func (r *Redactor) RedactString(s string) string {
 	if r != nil {
 		r.mu.RLock()
 		lits := r.literals
+		pats := r.patterns
 		r.mu.RUnlock()
+		for _, rule := range pats {
+			out = rule.Pattern.ReplaceAllString(out, rule.Replacement)
+		}
 		for _, lit := range lits {
 			if strings.Contains(out, lit) {
 				out = strings.ReplaceAll(out, lit, redactedMarker)
