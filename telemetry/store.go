@@ -1,0 +1,447 @@
+package telemetry
+
+import (
+	"context"
+	"maps"
+	"math"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	defaultMaxScalarsPerSeries = 50000
+	defaultMaxSpansPerRun      = 20000
+	defaultMaxLogsPerRun       = 20000
+	defaultMaxArtifactsPerRun  = 5000
+	subscriberBufferSize       = 64
+	runStatusActive            = "active"
+)
+
+// MemoryStoreOptions configures bounded ring limits for MemoryStore.
+type MemoryStoreOptions struct {
+	MaxScalarsPerSeries int
+	MaxSpansPerRun      int
+	MaxLogsPerRun       int
+	MaxArtifactsPerRun  int
+}
+
+type runData struct {
+	meta      Run
+	scalars   map[string][]ScalarPoint
+	spans     []SpanRecord
+	logs      []LogRecord
+	artifacts []ArtifactRecord
+}
+
+// MemoryStore is a thread-safe in-memory bounded ring Store implementation with SSE fan-out.
+type MemoryStore struct {
+	runs        map[string]*runData
+	subscribers map[string]map[chan Event]struct{}
+	opts        MemoryStoreOptions
+	mu          sync.RWMutex
+	subMu       sync.RWMutex
+}
+
+// NewMemoryStore constructs an in-memory bounded telemetry store.
+func NewMemoryStore(opts MemoryStoreOptions) *MemoryStore {
+	if opts.MaxScalarsPerSeries <= 0 {
+		opts.MaxScalarsPerSeries = defaultMaxScalarsPerSeries
+	}
+	if opts.MaxSpansPerRun <= 0 {
+		opts.MaxSpansPerRun = defaultMaxSpansPerRun
+	}
+	if opts.MaxLogsPerRun <= 0 {
+		opts.MaxLogsPerRun = defaultMaxLogsPerRun
+	}
+	if opts.MaxArtifactsPerRun <= 0 {
+		opts.MaxArtifactsPerRun = defaultMaxArtifactsPerRun
+	}
+	return &MemoryStore{
+		runs:        make(map[string]*runData),
+		subscribers: make(map[string]map[chan Event]struct{}),
+		opts:        opts,
+	}
+}
+
+func runScopeKey(tenantID, projectID, runID string) string {
+	return tenantID + "\x00" + projectID + "\x00" + runID
+}
+
+// UpsertRun creates or merges metadata for a run.
+func (s *MemoryStore) UpsertRun(_ context.Context, run Run) error {
+	if run.ID == "" {
+		run.ID = DefaultRunID
+	}
+	if run.Status == "" {
+		run.Status = runStatusActive
+	}
+	now := time.Now().UTC()
+	if run.CreatedAt.IsZero() {
+		run.CreatedAt = now
+	}
+	if run.UpdatedAt.IsZero() {
+		run.UpdatedAt = now
+	}
+
+	key := runScopeKey(run.TenantID, run.ProjectID, run.ID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rd, ok := s.runs[key]
+	if !ok {
+		cfg := make(map[string]string, len(run.Configs))
+		maps.Copy(cfg, run.Configs)
+		run.Configs = cfg
+		s.runs[key] = &runData{
+			meta:    run,
+			scalars: make(map[string][]ScalarPoint),
+		}
+		return nil
+	}
+	rd.meta.UpdatedAt = run.UpdatedAt
+	if run.ServiceName != "" {
+		rd.meta.ServiceName = run.ServiceName
+	}
+	if run.Status != "" {
+		rd.meta.Status = run.Status
+	}
+	if len(run.Configs) > 0 {
+		if rd.meta.Configs == nil {
+			rd.meta.Configs = make(map[string]string, len(run.Configs))
+		}
+		maps.Copy(rd.meta.Configs, run.Configs)
+	}
+	return nil
+}
+
+// ListRuns returns runs matching the tenant, project, and optional query filter, newest first.
+func (s *MemoryStore) ListRuns(_ context.Context, filter RunFilter) ([]Run, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	q := strings.ToLower(strings.TrimSpace(filter.Query))
+	out := make([]Run, 0, len(s.runs))
+	for _, rd := range s.runs {
+		if filter.TenantID != "" && rd.meta.TenantID != filter.TenantID {
+			continue
+		}
+		if filter.ProjectID != "" && rd.meta.ProjectID != filter.ProjectID {
+			continue
+		}
+		if q != "" &&
+			!strings.Contains(strings.ToLower(rd.meta.ID), q) &&
+			!strings.Contains(strings.ToLower(rd.meta.ServiceName), q) {
+			continue
+		}
+		cp := rd.meta
+		cp.Configs = maps.Clone(rd.meta.Configs)
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].UpdatedAt.After(out[j].UpdatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	if filter.Offset > 0 {
+		if filter.Offset >= len(out) {
+			return []Run{}, nil
+		}
+		out = out[filter.Offset:]
+	}
+	if filter.Limit > 0 && len(out) > filter.Limit {
+		out = out[:filter.Limit]
+	}
+	return out, nil
+}
+
+// GetRunConfigs returns a copy of resource attributes / config parameters for a run.
+func (s *MemoryStore) GetRunConfigs(_ context.Context, tenantID, projectID, runID string) (map[string]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rd, ok := s.runs[runScopeKey(tenantID, projectID, runID)]
+	if !ok {
+		return nil, ErrRunNotFound
+	}
+	if rd.meta.Configs == nil {
+		return map[string]string{}, nil
+	}
+	return maps.Clone(rd.meta.Configs), nil
+}
+
+func (s *MemoryStore) ensureRunLocked(tenantID, projectID, runID string) *runData {
+	if runID == "" {
+		runID = DefaultRunID
+	}
+	key := runScopeKey(tenantID, projectID, runID)
+	rd, ok := s.runs[key]
+	if ok {
+		rd.meta.UpdatedAt = time.Now().UTC()
+		return rd
+	}
+	now := time.Now().UTC()
+	rd = &runData{
+		meta: Run{
+			ID:        runID,
+			TenantID:  tenantID,
+			ProjectID: projectID,
+			Status:    runStatusActive,
+			CreatedAt: now,
+			UpdatedAt: now,
+			Configs:   make(map[string]string),
+		},
+		scalars: make(map[string][]ScalarPoint),
+	}
+	s.runs[key] = rd
+	return rd
+}
+
+// AppendScalars appends scalar points into bounded per-tag rings and notifies subscribers.
+func (s *MemoryStore) AppendScalars(_ context.Context, tenantID, projectID, runID string, points []ScalarPoint) error {
+	if len(points) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	rd := s.ensureRunLocked(tenantID, projectID, runID)
+	for _, pt := range points {
+		rd.scalars[pt.Tag] = append(rd.scalars[pt.Tag], pt)
+		if len(rd.scalars[pt.Tag]) > s.opts.MaxScalarsPerSeries {
+			rd.scalars[pt.Tag] = rd.scalars[pt.Tag][len(rd.scalars[pt.Tag])-s.opts.MaxScalarsPerSeries:]
+		}
+	}
+	s.mu.Unlock()
+
+	s.publish(Event{Kind: "scalars", RunID: runID, Payload: points})
+	return nil
+}
+
+// QueryScalars retrieves scalar series for a run, applying LTTB downsampling when exceeding MaxPoints.
+func (s *MemoryStore) QueryScalars(_ context.Context, query ScalarQuery) (map[string][]ScalarPoint, error) {
+	maxPts := query.MaxPoints
+	if maxPts <= 0 {
+		maxPts = DefaultMaxPoints
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rd, ok := s.runs[runScopeKey(query.TenantID, query.ProjectID, query.RunID)]
+	if !ok {
+		return nil, ErrRunNotFound
+	}
+	result := make(map[string][]ScalarPoint, len(rd.scalars))
+	for tag, pts := range rd.scalars {
+		if query.Tag != "" && tag != query.Tag {
+			continue
+		}
+		result[tag] = DownsampleLTTB(pts, maxPts)
+	}
+	return result, nil
+}
+
+// AppendSpans appends OTLP spans into a bounded per-run ring.
+func (s *MemoryStore) AppendSpans(_ context.Context, tenantID, projectID, runID string, spans []SpanRecord) error {
+	if len(spans) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	rd := s.ensureRunLocked(tenantID, projectID, runID)
+	rd.spans = append(rd.spans, spans...)
+	if len(rd.spans) > s.opts.MaxSpansPerRun {
+		rd.spans = rd.spans[len(rd.spans)-s.opts.MaxSpansPerRun:]
+	}
+	s.mu.Unlock()
+
+	s.publish(Event{Kind: "traces", RunID: runID, Payload: spans})
+	return nil
+}
+
+// QuerySpans returns spans for a run, optionally filtered by 128-bit W3C trace_id.
+func (s *MemoryStore) QuerySpans(_ context.Context, tenantID, projectID, runID, traceID string) ([]SpanRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rd, ok := s.runs[runScopeKey(tenantID, projectID, runID)]
+	if !ok {
+		return nil, ErrRunNotFound
+	}
+	out := make([]SpanRecord, 0, len(rd.spans))
+	for _, sp := range rd.spans {
+		if traceID != "" && sp.TraceID != traceID {
+			continue
+		}
+		cp := sp
+		cp.Attributes = maps.Clone(sp.Attributes)
+		out = append(out, cp)
+	}
+	return out, nil
+}
+
+// AppendLogs appends OTLP logs into a bounded per-run ring.
+func (s *MemoryStore) AppendLogs(_ context.Context, tenantID, projectID, runID string, logs []LogRecord) error {
+	if len(logs) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	rd := s.ensureRunLocked(tenantID, projectID, runID)
+	rd.logs = append(rd.logs, logs...)
+	if len(rd.logs) > s.opts.MaxLogsPerRun {
+		rd.logs = rd.logs[len(rd.logs)-s.opts.MaxLogsPerRun:]
+	}
+	s.mu.Unlock()
+
+	s.publish(Event{Kind: "logs", RunID: runID, Payload: logs})
+	return nil
+}
+
+// QueryLogs returns logs for a run, optionally filtered by severity.
+func (s *MemoryStore) QueryLogs(_ context.Context, tenantID, projectID, runID, severity string) ([]LogRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rd, ok := s.runs[runScopeKey(tenantID, projectID, runID)]
+	if !ok {
+		return nil, ErrRunNotFound
+	}
+	sev := strings.ToUpper(strings.TrimSpace(severity))
+	out := make([]LogRecord, 0, len(rd.logs))
+	for _, lg := range rd.logs {
+		if sev != "" && !strings.EqualFold(lg.Severity, sev) {
+			continue
+		}
+		cp := lg
+		cp.Attributes = maps.Clone(lg.Attributes)
+		out = append(out, cp)
+	}
+	return out, nil
+}
+
+// AppendArtifacts appends ResourceURI artifact references into a bounded per-run ring.
+func (s *MemoryStore) AppendArtifacts(_ context.Context, tenantID, projectID, runID string, artifacts []ArtifactRecord) error {
+	if len(artifacts) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	rd := s.ensureRunLocked(tenantID, projectID, runID)
+	rd.artifacts = append(rd.artifacts, artifacts...)
+	if len(rd.artifacts) > s.opts.MaxArtifactsPerRun {
+		rd.artifacts = rd.artifacts[len(rd.artifacts)-s.opts.MaxArtifactsPerRun:]
+	}
+	s.mu.Unlock()
+
+	s.publish(Event{Kind: "artifacts", RunID: runID, Payload: artifacts})
+	return nil
+}
+
+// QueryArtifacts returns all ResourceURI artifact references recorded for a run.
+func (s *MemoryStore) QueryArtifacts(_ context.Context, tenantID, projectID, runID string) ([]ArtifactRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rd, ok := s.runs[runScopeKey(tenantID, projectID, runID)]
+	if !ok {
+		return nil, ErrRunNotFound
+	}
+	out := make([]ArtifactRecord, 0, len(rd.artifacts))
+	for _, art := range rd.artifacts {
+		cp := art
+		cp.Metadata = maps.Clone(art.Metadata)
+		out = append(out, cp)
+	}
+	return out, nil
+}
+
+// Subscribe registers a live event channel for a runID (or "" for all runs).
+func (s *MemoryStore) Subscribe(runID string) (<-chan Event, func()) {
+	ch := make(chan Event, subscriberBufferSize)
+	s.subMu.Lock()
+	if s.subscribers[runID] == nil {
+		s.subscribers[runID] = make(map[chan Event]struct{})
+	}
+	s.subscribers[runID][ch] = struct{}{}
+	s.subMu.Unlock()
+
+	cancel := func() {
+		s.subMu.Lock()
+		if subs, ok := s.subscribers[runID]; ok {
+			if _, exists := subs[ch]; exists {
+				delete(subs, ch)
+				close(ch)
+			}
+			if len(subs) == 0 {
+				delete(s.subscribers, runID)
+			}
+		}
+		s.subMu.Unlock()
+	}
+	return ch, cancel
+}
+
+func (s *MemoryStore) publish(ev Event) {
+	s.subMu.RLock()
+	defer s.subMu.RUnlock()
+	for _, key := range []string{ev.RunID, ""} {
+		for ch := range s.subscribers[key] {
+			select {
+			case ch <- ev:
+			default:
+			}
+		}
+	}
+}
+
+// DownsampleLTTB reduces a scalar time series to at most threshold points using
+// Largest-Triangle-Three-Buckets while preserving first and last samples.
+func DownsampleLTTB(points []ScalarPoint, threshold int) []ScalarPoint {
+	n := len(points)
+	if threshold <= 0 || n <= threshold || threshold < 3 {
+		out := make([]ScalarPoint, n)
+		copy(out, points)
+		return out
+	}
+
+	sampled := make([]ScalarPoint, 0, threshold)
+	sampled = append(sampled, points[0])
+
+	bucketSize := float64(n-2) / float64(threshold-2)
+	a := 0
+
+	for i := 0; i < threshold-2; i++ {
+		avgStart := int(math.Floor(float64(i+1)*bucketSize)) + 1
+		avgEnd := int(math.Floor(float64(i+2)*bucketSize)) + 1
+		if avgEnd > n {
+			avgEnd = n
+		}
+		var avgX, avgY float64
+		avgLen := avgEnd - avgStart
+		if avgLen > 0 {
+			for j := avgStart; j < avgEnd; j++ {
+				avgX += float64(points[j].Step)
+				avgY += points[j].Value
+			}
+			avgX /= float64(avgLen)
+			avgY /= float64(avgLen)
+		}
+
+		rangeOffs := int(math.Floor(float64(i)*bucketSize)) + 1
+		rangeTo := int(math.Floor(float64(i+1)*bucketSize)) + 1
+		if rangeTo > n-1 {
+			rangeTo = n - 1
+		}
+
+		pointAX := float64(points[a].Step)
+		pointAY := points[a].Value
+
+		maxArea := -1.0
+		nextA := rangeOffs
+		for j := rangeOffs; j < rangeTo; j++ {
+			area := math.Abs((pointAX-avgX)*(points[j].Value-pointAY)-(pointAX-float64(points[j].Step))*(avgY-pointAY)) * 0.5
+			if area > maxArea {
+				maxArea = area
+				nextA = j
+			}
+		}
+		sampled = append(sampled, points[nextA])
+		a = nextA
+	}
+
+	sampled = append(sampled, points[n-1])
+	return sampled
+}
