@@ -64,3 +64,48 @@ func TestAuthenticatorHTTPAndOrgSlug(t *testing.T) {
 		t.Fatalf("expected skip path 200, got %d", recSkip.Code)
 	}
 }
+
+func TestAuthenticator_HMACFailClosedWhenJWKSConfigured(t *testing.T) {
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, &Claims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    "https://issuer.example",
+			Audience:  jwt.ClaimStrings{"service-a"},
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+		},
+		Subject: "usr_1",
+	})
+	signed, err := tok.SignedString(secret)
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+
+	jwks := NewJWKSCache("http://127.0.0.1:1/unused")
+	defer func() { _ = jwks.Close() }()
+
+	// Default fail-closed: HMAC rejected when JWKS is configured.
+	defaultAuth := NewAuthenticator(Config{
+		JWKS:      jwks,
+		JWTSecret: secret,
+		Issuer:    "https://issuer.example",
+		Audience:  "service-a",
+	})
+	defer defaultAuth.Close()
+	if _, _, err := defaultAuth.VerifyToken(t.Context(), signed); err == nil {
+		t.Fatalf("expected HS256 token to be rejected by default when JWKS is configured")
+	}
+
+	// Explicit DisableHMACWhenJWKS overrides AllowHMACWhenJWKS=true.
+	overrideAuth := NewAuthenticator(Config{
+		JWKS:                jwks,
+		JWTSecret:           secret,
+		Issuer:              "https://issuer.example",
+		Audience:            "service-a",
+		AllowHMACWhenJWKS:   true,
+		DisableHMACWhenJWKS: true,
+	})
+	defer overrideAuth.Close()
+	if _, _, err := overrideAuth.VerifyToken(t.Context(), signed); err == nil {
+		t.Fatalf("expected DisableHMACWhenJWKS=true to override AllowHMACWhenJWKS=true")
+	}
+}

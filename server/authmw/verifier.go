@@ -54,8 +54,8 @@ type Config struct {
 	Audience   string
 	JWTSecret  []byte
 	SkipPaths  []string
-	// Deprecated: HMAC fallback when JWKS is configured is already disabled by default
-	// (fail-closed). Leave AllowHMACWhenJWKS false instead of setting this field.
+	// DisableHMACWhenJWKS explicitly forces HMAC fallback off when JWKS is configured,
+	// overriding AllowHMACWhenJWKS if both are set (HMAC fallback is already off by default).
 	DisableHMACWhenJWKS bool
 	// AllowHMACWhenJWKS explicitly opts in to HMAC fallback when JWKS is also configured (default: false, fail-closed).
 	AllowHMACWhenJWKS    bool
