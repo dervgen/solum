@@ -21,6 +21,8 @@ const (
 	MaxImagePixels uint64 = 64 << 20
 	// DefaultCacheBudgetBytes is the default 64 MiB memory cap for FrameCache.
 	DefaultCacheBudgetBytes int64 = 64 << 20
+	// DefaultMaxFrameBytes caps single encoded OpenEXR stream reads (128 MiB) to prevent OOM.
+	DefaultMaxFrameBytes int64 = 128 << 20
 )
 
 // BytesPerComponent returns the byte width of a single channel component.

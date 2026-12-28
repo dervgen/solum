@@ -22,12 +22,15 @@ const (
 	DefaultMaxPoints = 2000
 	// DefaultRunID is used when an OTLP resource omits service/run identifiers.
 	DefaultRunID = "default"
+	// EventKindResync is emitted over SSE when a slow subscriber drops buffered incremental events.
+	EventKindResync = "resync"
 
 	attrRunID              = "run_id"
 	attrDervgenRunID       = "dervgen.run_id"
 	attrStep               = "step"
 	attrDervgenStep        = "dervgen.step"
 	attrTag                = "tag"
+	attrArtifactTag        = "artifact.tag"
 	attrDervgenTag         = "dervgen.tag"
 	attrProjectID          = "project_id"
 	attrDervgenProjectID   = "dervgen.project_id"

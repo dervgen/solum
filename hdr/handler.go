@@ -19,18 +19,36 @@ const (
 // ErrImageNotFound indicates that the requested image ID could not be resolved by FrameLoader.
 var ErrImageNotFound = errors.New("hdr: image not found")
 
+// ErrUnauthorized indicates missing or invalid caller credentials before cache/loader lookup.
+var ErrUnauthorized = errors.New("hdr: unauthorized")
+
+// ErrForbidden indicates that the caller is not permitted to inspect the requested image ID.
+var ErrForbidden = errors.New("hdr: forbidden")
+
 // FrameLoader resolves an image identifier into a DecodedFrame on cache miss.
 type FrameLoader func(ctx context.Context, id string) (*DecodedFrame, error)
 
+// Authorizer validates whether the caller may inspect imageID and returns an isolation scope
+// (for example tenantID + ":" + projectID). It runs strictly BEFORE FrameCache.Get so cached
+// frames from one tenant can never be served to an unauthorized caller.
+type Authorizer func(r *http.Request, imageID string) (scope string, err error)
+
+// ScopeResolver extracts a cache isolation scope from r when Authorizer is nil or returns an empty scope.
+type ScopeResolver func(r *http.Request) string
+
 // HandlerOptions configures the embeddable HDR inspection HTTP handler.
 type HandlerOptions struct {
-	Cache  *FrameCache
-	Loader FrameLoader
+	Cache         *FrameCache
+	Loader        FrameLoader
+	Authorizer    Authorizer
+	ScopeResolver ScopeResolver
 }
 
 type httpHandler struct {
-	cache  *FrameCache
-	loader FrameLoader
+	cache         *FrameCache
+	loader        FrameLoader
+	authorizer    Authorizer
+	scopeResolver ScopeResolver
 }
 
 type compareJSONResponse struct {
@@ -50,9 +68,15 @@ func NewHandler(opts HandlerOptions) http.Handler {
 	if cache == nil {
 		cache = NewFrameCache(DefaultCacheBudgetBytes)
 	}
+	scopeResolver := opts.ScopeResolver
+	if scopeResolver == nil {
+		scopeResolver = defaultHeaderScopeResolver
+	}
 	h := &httpHandler{
-		cache:  cache,
-		loader: opts.Loader,
+		cache:         cache,
+		loader:        opts.Loader,
+		authorizer:    opts.Authorizer,
+		scopeResolver: scopeResolver,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /images/{id}/render", h.handleRender)
@@ -62,24 +86,48 @@ func NewHandler(opts HandlerOptions) http.Handler {
 	return mux
 }
 
-func (h *httpHandler) resolveFrame(ctx context.Context, id string) (*DecodedFrame, error) {
+func defaultHeaderScopeResolver(r *http.Request) string {
+	tenantID := strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
+	projectID := strings.TrimSpace(r.Header.Get("X-Project-ID"))
+	if tenantID == "" && projectID == "" {
+		return ""
+	}
+	return tenantID + "\x00" + projectID
+}
+
+func (h *httpHandler) resolveFrame(r *http.Request, id string) (*DecodedFrame, error) {
 	if id == "" {
 		return nil, ErrImageNotFound
 	}
-	if frame, ok := h.cache.Get(id); ok {
+	var scope string
+	if h.authorizer != nil {
+		authScope, err := h.authorizer(r, id)
+		if err != nil {
+			return nil, err
+		}
+		scope = authScope
+	}
+	if scope == "" && h.scopeResolver != nil {
+		scope = h.scopeResolver(r)
+	}
+	cacheKey := id
+	if scope != "" {
+		cacheKey = scope + "\x00" + id
+	}
+	if frame, ok := h.cache.Get(cacheKey); ok {
 		return frame, nil
 	}
 	if h.loader == nil {
 		return nil, ErrImageNotFound
 	}
-	frame, err := h.loader(ctx, id)
+	frame, err := h.loader(r.Context(), id)
 	if err != nil {
 		return nil, err
 	}
 	if frame == nil {
 		return nil, ErrImageNotFound
 	}
-	h.cache.Put(id, frame)
+	h.cache.Put(cacheKey, frame)
 	return frame, nil
 }
 
@@ -106,7 +154,7 @@ func parseRenderOptionsQuery(r *http.Request) RenderOptions {
 }
 
 func (h *httpHandler) handleRender(w http.ResponseWriter, r *http.Request) {
-	frame, err := h.resolveFrame(r.Context(), r.PathValue("id"))
+	frame, err := h.resolveFrame(r, r.PathValue("id"))
 	if err != nil {
 		writeHTTPError(w, err)
 		return
@@ -122,7 +170,7 @@ func (h *httpHandler) handleRender(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *httpHandler) handleProbe(w http.ResponseWriter, r *http.Request) {
-	frame, err := h.resolveFrame(r.Context(), r.PathValue("id"))
+	frame, err := h.resolveFrame(r, r.PathValue("id"))
 	if err != nil {
 		writeHTTPError(w, err)
 		return
@@ -143,7 +191,7 @@ func (h *httpHandler) handleProbe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *httpHandler) handleStats(w http.ResponseWriter, r *http.Request) {
-	frame, err := h.resolveFrame(r.Context(), r.PathValue("id"))
+	frame, err := h.resolveFrame(r, r.PathValue("id"))
 	if err != nil {
 		writeHTTPError(w, err)
 		return
@@ -159,12 +207,12 @@ func (h *httpHandler) handleCompare(w http.ResponseWriter, r *http.Request) {
 		writeErrorPayload(w, http.StatusBadRequest, "ref and cand query parameters are required")
 		return
 	}
-	refFrame, err := h.resolveFrame(r.Context(), refID)
+	refFrame, err := h.resolveFrame(r, refID)
 	if err != nil {
 		writeHTTPError(w, err)
 		return
 	}
-	candFrame, err := h.resolveFrame(r.Context(), candID)
+	candFrame, err := h.resolveFrame(r, candID)
 	if err != nil {
 		writeHTTPError(w, err)
 		return
@@ -201,11 +249,16 @@ func (h *httpHandler) handleCompare(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeHTTPError(w http.ResponseWriter, err error) {
-	if errors.Is(err, ErrImageNotFound) {
+	switch {
+	case errors.Is(err, ErrUnauthorized):
+		writeErrorPayload(w, http.StatusUnauthorized, err.Error())
+	case errors.Is(err, ErrForbidden):
+		writeErrorPayload(w, http.StatusForbidden, err.Error())
+	case errors.Is(err, ErrImageNotFound):
 		writeErrorPayload(w, http.StatusNotFound, err.Error())
-		return
+	default:
+		writeErrorPayload(w, http.StatusInternalServerError, err.Error())
 	}
-	writeErrorPayload(w, http.StatusInternalServerError, err.Error())
 }
 
 func writeErrorPayload(w http.ResponseWriter, status int, msg string) {
