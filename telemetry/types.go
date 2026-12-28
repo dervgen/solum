@@ -23,19 +23,30 @@ const (
 	// DefaultRunID is used when an OTLP resource omits service/run identifiers.
 	DefaultRunID = "default"
 
-	attrRunID      = "run_id"
-	attrStep       = "step"
-	attrTag        = "tag"
-	attrProjectID  = "project_id"
-	attrTenantID   = "tenant_id"
-	attrService    = "service.name"
-	attrArtifact   = "artifact.uri"
-	attrResource   = "resource_uri"
-	attrMediaType  = "artifact.media_type"
-	attrColorspace = "artifact.colorspace"
-	attrWidth      = "artifact.width"
-	attrHeight     = "artifact.height"
-	attrChannels   = "artifact.channels"
+	attrRunID              = "run_id"
+	attrDervgenRunID       = "dervgen.run_id"
+	attrStep               = "step"
+	attrDervgenStep        = "dervgen.step"
+	attrTag                = "tag"
+	attrDervgenTag         = "dervgen.tag"
+	attrProjectID          = "project_id"
+	attrDervgenProjectID   = "dervgen.project_id"
+	attrTenantID           = "tenant_id"
+	attrDervgenTenantID    = "dervgen.tenant_id"
+	attrService            = "service.name"
+	attrArtifact           = "artifact.uri"
+	attrResource           = "resource_uri"
+	attrDervgenResourceURI = "dervgen.resource_uri"
+	attrMediaType          = "artifact.media_type"
+	attrDervgenMediaType   = "dervgen.media_type"
+	attrColorspace         = "artifact.colorspace"
+	attrDervgenColorspace  = "dervgen.colorspace"
+	attrWidth              = "artifact.width"
+	attrDervgenWidth       = "dervgen.width"
+	attrHeight             = "artifact.height"
+	attrDervgenHeight      = "dervgen.height"
+	attrChannels           = "artifact.channels"
+	attrDervgenChannels    = "dervgen.channels"
 )
 
 // ErrRunNotFound is returned when a requested run does not exist or is outside the caller's tenant scope.
@@ -97,11 +108,13 @@ type ArtifactRecord struct {
 	Channels    uint32            `json:"channels,omitempty"`
 }
 
-// Event is pushed to SSE subscribers on incremental ingestion.
+// Event is pushed to tenant-scoped SSE subscribers on incremental ingestion.
 type Event struct {
-	Payload any    `json:"payload"`
-	Kind    string `json:"kind"`
-	RunID   string `json:"run_id"`
+	Payload   any    `json:"payload"`
+	Kind      string `json:"kind"`
+	RunID     string `json:"run_id"`
+	TenantID  string `json:"tenant_id,omitempty"`
+	ProjectID string `json:"project_id,omitempty"`
 }
 
 // RunFilter scopes ListRuns queries.
@@ -125,6 +138,8 @@ type ScalarQuery struct {
 // Store defines the pluggable persistence contract for telemetry ingestion and querying.
 type Store interface {
 	UpsertRun(ctx context.Context, run Run) error
+	GetRun(ctx context.Context, tenantID, projectID, runID string) (Run, error)
+	DeleteRun(ctx context.Context, tenantID, projectID, runID string) error
 	ListRuns(ctx context.Context, filter RunFilter) ([]Run, error)
 	GetRunConfigs(ctx context.Context, tenantID, projectID, runID string) (map[string]string, error)
 	AppendScalars(ctx context.Context, tenantID, projectID, runID string, points []ScalarPoint) error
@@ -135,7 +150,17 @@ type Store interface {
 	QueryLogs(ctx context.Context, tenantID, projectID, runID, severity string) ([]LogRecord, error)
 	AppendArtifacts(ctx context.Context, tenantID, projectID, runID string, artifacts []ArtifactRecord) error
 	QueryArtifacts(ctx context.Context, tenantID, projectID, runID string) ([]ArtifactRecord, error)
-	Subscribe(runID string) (<-chan Event, func())
+	Subscribe(tenantID, projectID, runID string) (<-chan Event, func())
+}
+
+// OTLPArrayValue holds an array of OTLPAnyValue elements.
+type OTLPArrayValue struct {
+	Values []OTLPAnyValue `json:"values,omitempty"`
+}
+
+// OTLPKeyValueList holds a list of OTLPKeyValue pairs inside an OTLPAnyValue.
+type OTLPKeyValueList struct {
+	Values []OTLPKeyValue `json:"values,omitempty"`
 }
 
 // OTLPKeyValue represents an OTLP/JSON KeyValue attribute.
@@ -146,16 +171,22 @@ type OTLPKeyValue struct {
 
 // OTLPAnyValue represents an OTLP/JSON AnyValue union.
 type OTLPAnyValue struct {
-	IntValue    any      `json:"intValue,omitempty"`
-	DoubleValue *float64 `json:"doubleValue,omitempty"`
-	BoolValue   *bool    `json:"boolValue,omitempty"`
-	StringValue string   `json:"stringValue,omitempty"`
+	IntValue    any               `json:"intValue,omitempty"`
+	DoubleValue *float64          `json:"doubleValue,omitempty"`
+	BoolValue   *bool             `json:"boolValue,omitempty"`
+	ArrayValue  *OTLPArrayValue   `json:"arrayValue,omitempty"`
+	KvlistValue *OTLPKeyValueList `json:"kvlistValue,omitempty"`
+	StringValue string            `json:"stringValue,omitempty"`
+	BytesValue  string            `json:"bytesValue,omitempty"`
 }
 
 // AsString returns a canonical string representation of an OTLPAnyValue.
 func (v OTLPAnyValue) AsString() string {
 	if v.StringValue != "" {
 		return v.StringValue
+	}
+	if v.BytesValue != "" {
+		return v.BytesValue
 	}
 	if v.DoubleValue != nil {
 		return strconv.FormatFloat(*v.DoubleValue, 'g', -1, 64)
@@ -167,14 +198,38 @@ func (v OTLPAnyValue) AsString() string {
 		switch x := v.IntValue.(type) {
 		case string:
 			return x
+		case json.Number:
+			return x.String()
 		case float64:
 			return strconv.FormatInt(int64(x), 10)
 		case int64:
 			return strconv.FormatInt(x, 10)
-		case json.Number:
-			return x.String()
+		case int:
+			return strconv.Itoa(x)
 		default:
 			return fmt.Sprint(x)
+		}
+	}
+	if v.ArrayValue != nil {
+		parts := make([]string, 0, len(v.ArrayValue.Values))
+		for _, elem := range v.ArrayValue.Values {
+			parts = append(parts, elem.AsString())
+		}
+		b, err := json.Marshal(parts)
+		if err == nil {
+			return string(b)
+		}
+	}
+	if v.KvlistValue != nil {
+		m := make(map[string]string, len(v.KvlistValue.Values))
+		for _, kv := range v.KvlistValue.Values {
+			if kv.Key != "" {
+				m[kv.Key] = kv.Value.AsString()
+			}
+		}
+		b, err := json.Marshal(m)
+		if err == nil {
+			return string(b)
 		}
 	}
 	return ""
@@ -201,11 +256,29 @@ type OTLPScopeMetrics struct {
 	Metrics []OTLPMetric `json:"metrics"`
 }
 
-// OTLPMetric models a single OTLP metric (Gauge or Sum).
+// OTLPMetric models a single OTLP metric (Gauge, Sum, or Histogram).
 type OTLPMetric struct {
-	Gauge *OTLPNumberSeries `json:"gauge,omitempty"`
-	Sum   *OTLPNumberSeries `json:"sum,omitempty"`
-	Name  string            `json:"name"`
+	Gauge     *OTLPNumberSeries    `json:"gauge,omitempty"`
+	Sum       *OTLPNumberSeries    `json:"sum,omitempty"`
+	Histogram *OTLPHistogramSeries `json:"histogram,omitempty"`
+	Name      string               `json:"name"`
+}
+
+// OTLPHistogramSeries holds OTLP HistogramDataPoints.
+type OTLPHistogramSeries struct {
+	DataPoints []OTLPHistogramDataPoint `json:"dataPoints"`
+}
+
+// OTLPHistogramDataPoint models an OTLP HistogramDataPoint.
+type OTLPHistogramDataPoint struct {
+	Count          any            `json:"count,omitempty"`
+	TimeUnixNs     any            `json:"timeUnixNano,omitempty"`
+	Sum            *float64       `json:"sum,omitempty"`
+	Min            *float64       `json:"min,omitempty"`
+	Max            *float64       `json:"max,omitempty"`
+	Attributes     []OTLPKeyValue `json:"attributes,omitempty"`
+	BucketCounts   []any          `json:"bucketCounts,omitempty"`
+	ExplicitBounds []float64      `json:"explicitBounds,omitempty"`
 }
 
 // OTLPNumberSeries holds OTLP NumberDataPoints.
@@ -310,7 +383,9 @@ func IngestOTLPJSONL(ctx context.Context, r io.Reader, store Store, tenantID, pr
 			continue
 		}
 		var env OTLPJSONLEnvelope
-		if err := json.Unmarshal([]byte(line), &env); err != nil {
+		dec := json.NewDecoder(strings.NewReader(line))
+		dec.UseNumber()
+		if err := dec.Decode(&env); err != nil {
 			return ingested, fmt.Errorf("telemetry: parse otlp jsonl line %d: %w", ingested+1, err)
 		}
 		if len(env.ResourceMetrics) > 0 {

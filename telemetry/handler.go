@@ -1,11 +1,14 @@
 package telemetry
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,14 +16,16 @@ import (
 )
 
 const (
-	headerContentType = "Content-Type"
-	mimeJSON          = "application/json; charset=utf-8"
-	mimeEventStream   = "text/event-stream"
-	defaultHeartbeat  = 15 * time.Second
-	severityInfo      = "INFO"
-	spanStatusOK      = "OK"
-	spanStatusError   = "ERROR"
-	keyPartialSuccess = "partialSuccess"
+	headerContentType     = "Content-Type"
+	headerContentEncoding = "Content-Encoding"
+	encodingGzip          = "gzip"
+	mimeJSON              = "application/json; charset=utf-8"
+	mimeEventStream       = "text/event-stream"
+	defaultHeartbeat      = 15 * time.Second
+	severityInfo          = "INFO"
+	spanStatusOK          = "OK"
+	spanStatusError       = "ERROR"
+	keyPartialSuccess     = "partialSuccess"
 )
 
 // TenantResolver extracts tenant and project identifiers from an incoming HTTP request.
@@ -57,7 +62,12 @@ func NewHandler(store Store, opts HandlerOptions) http.Handler {
 	mux.HandleFunc("POST /otlp/v1/metrics", h.handleIngestMetrics)
 	mux.HandleFunc("POST /otlp/v1/traces", h.handleIngestTraces)
 	mux.HandleFunc("POST /otlp/v1/logs", h.handleIngestLogs)
+	mux.HandleFunc("POST /v1/metrics", h.handleIngestMetrics)
+	mux.HandleFunc("POST /v1/traces", h.handleIngestTraces)
+	mux.HandleFunc("POST /v1/logs", h.handleIngestLogs)
 	mux.HandleFunc("GET /runs", h.handleListRuns)
+	mux.HandleFunc("GET /runs/{id}", h.handleGetRun)
+	mux.HandleFunc("DELETE /runs/{id}", h.handleDeleteRun)
 	mux.HandleFunc("GET /runs/{id}/scalars", h.handleQueryScalars)
 	mux.HandleFunc("GET /runs/{id}/traces", h.handleQuerySpans)
 	mux.HandleFunc("GET /runs/{id}/logs", h.handleQueryLogs)
@@ -74,20 +84,35 @@ func (h *handler) resolveScope(r *http.Request) (string, string) {
 	return r.Header.Get("X-Tenant-ID"), r.Header.Get("X-Project-ID")
 }
 
-func (h *handler) readBody(r *http.Request) ([]byte, int, error) {
+func (h *handler) decodeJSONBody(r *http.Request, dst any) (int, error) {
 	defer func() {
 		_, _ = io.Copy(io.Discard, r.Body)
 		_ = r.Body.Close()
 	}()
 	limit := h.opts.MaxBodyBytes
-	data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	reader := io.LimitReader(r.Body, limit+1)
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get(headerContentEncoding)), encodingGzip) {
+		gz, err := gzip.NewReader(reader)
+		if err != nil {
+			return http.StatusBadRequest, fmt.Errorf("invalid gzip body: %w", err)
+		}
+		var gzCloser io.ReadCloser = gz
+		defer gzCloser.Close()
+		reader = io.LimitReader(gz, limit+1)
+	}
+	data, err := io.ReadAll(reader)
 	if err != nil {
-		return nil, http.StatusBadRequest, fmt.Errorf("read request body: %w", err)
+		return http.StatusBadRequest, fmt.Errorf("read request body: %w", err)
 	}
 	if int64(len(data)) > limit {
-		return nil, http.StatusRequestEntityTooLarge, fmt.Errorf("payload exceeds %d byte limit", limit)
+		return http.StatusRequestEntityTooLarge, fmt.Errorf("payload exceeds %d byte limit", limit)
 	}
-	return data, http.StatusOK, nil
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return http.StatusBadRequest, err
+	}
+	return http.StatusOK, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -108,14 +133,13 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 }
 
 func (h *handler) handleIngestMetrics(w http.ResponseWriter, r *http.Request) {
-	body, status, err := h.readBody(r)
-	if err != nil {
-		writeError(w, status, err.Error())
-		return
-	}
 	var req OTLPMetricsRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid OTLP metrics JSON: "+err.Error())
+	if status, err := h.decodeJSONBody(r, &req); err != nil {
+		if status == http.StatusBadRequest {
+			writeError(w, status, "invalid OTLP metrics JSON: "+err.Error())
+		} else {
+			writeError(w, status, err.Error())
+		}
 		return
 	}
 	tenantID, projectID := h.resolveScope(r)
@@ -127,14 +151,13 @@ func (h *handler) handleIngestMetrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) handleIngestTraces(w http.ResponseWriter, r *http.Request) {
-	body, status, err := h.readBody(r)
-	if err != nil {
-		writeError(w, status, err.Error())
-		return
-	}
 	var req OTLPTracesRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid OTLP traces JSON: "+err.Error())
+	if status, err := h.decodeJSONBody(r, &req); err != nil {
+		if status == http.StatusBadRequest {
+			writeError(w, status, "invalid OTLP traces JSON: "+err.Error())
+		} else {
+			writeError(w, status, err.Error())
+		}
 		return
 	}
 	tenantID, projectID := h.resolveScope(r)
@@ -146,14 +169,13 @@ func (h *handler) handleIngestTraces(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) handleIngestLogs(w http.ResponseWriter, r *http.Request) {
-	body, status, err := h.readBody(r)
-	if err != nil {
-		writeError(w, status, err.Error())
-		return
-	}
 	var req OTLPLogsRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid OTLP logs JSON: "+err.Error())
+	if status, err := h.decodeJSONBody(r, &req); err != nil {
+		if status == http.StatusBadRequest {
+			writeError(w, status, "invalid OTLP logs JSON: "+err.Error())
+		} else {
+			writeError(w, status, err.Error())
+		}
 		return
 	}
 	tenantID, projectID := h.resolveScope(r)
@@ -188,6 +210,35 @@ func (h *handler) handleListRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+}
+
+func (h *handler) handleGetRun(w http.ResponseWriter, r *http.Request) {
+	tenantID, projectID := h.resolveScope(r)
+	runID := r.PathValue("id")
+	run, err := h.store.GetRun(r.Context(), tenantID, projectID, runID)
+	if err != nil {
+		if errors.Is(err, ErrRunNotFound) {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"run": run})
+}
+
+func (h *handler) handleDeleteRun(w http.ResponseWriter, r *http.Request) {
+	tenantID, projectID := h.resolveScope(r)
+	runID := r.PathValue("id")
+	if err := h.store.DeleteRun(r.Context(), tenantID, projectID, runID); err != nil {
+		if errors.Is(err, ErrRunNotFound) {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{attrRunID: runID, "deleted": true})
 }
 
 func (h *handler) handleQueryScalars(w http.ResponseWriter, r *http.Request) {
@@ -284,6 +335,7 @@ func (h *handler) handleStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
+	tenantID, projectID := h.resolveScope(r)
 	runID := r.PathValue("id")
 	w.Header().Set(headerContentType, mimeEventStream)
 	w.Header().Set("Cache-Control", "no-cache")
@@ -291,7 +343,7 @@ func (h *handler) handleStream(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
-	ch, unsub := h.store.Subscribe(runID)
+	ch, unsub := h.store.Subscribe(tenantID, projectID, runID)
 	defer unsub()
 
 	ticker := time.NewTicker(h.opts.HeartbeatInterval)
@@ -348,15 +400,15 @@ func IngestOTLPMetrics(ctx context.Context, store Store, tenantID, projectID str
 				}
 				for _, dp := range dps {
 					val, ok := parseNumberDataPoint(dp)
-					if !ok {
+					if !ok || math.IsNaN(val) || math.IsInf(val, 0) {
 						continue
 					}
 					attrs := attrsToMap(dp.Attributes)
 					tag := metric.Name
-					if override := attrs[attrTag]; override != "" {
+					if override := firstNonEmpty(attrs[attrTag], attrs[attrDervgenTag]); override != "" {
 						tag = override
 					}
-					step := parseStringInt64(attrs[attrStep])
+					step := parseStringInt64(firstNonEmpty(attrs[attrStep], attrs[attrDervgenStep]))
 					ts := parseAnyInt64(dp.TimeUnixNs)
 					if ts == 0 {
 						ts = time.Now().UTC().UnixNano()
@@ -367,6 +419,9 @@ func IngestOTLPMetrics(ctx context.Context, store Store, tenantID, projectID str
 						Timestamp: ts,
 						Value:     val,
 					})
+				}
+				if metric.Histogram != nil {
+					points = appendHistogramPoints(points, metric.Name, metric.Histogram.DataPoints)
 				}
 			}
 		}
@@ -454,17 +509,17 @@ func IngestOTLPLogs(ctx context.Context, store Store, tenantID, projectID string
 					TimestampNs: ts,
 					Attributes:  attrs,
 				})
-				if uri := firstNonEmpty(attrs[attrArtifact], attrs[attrResource]); uri != "" {
+				if uri := firstNonEmpty(attrs[attrArtifact], attrs[attrResource], attrs[attrDervgenResourceURI]); uri != "" {
 					artifacts = append(artifacts, ArtifactRecord{
 						URI:         uri,
-						Tag:         attrs[attrTag],
-						MediaType:   attrs[attrMediaType],
-						Colorspace:  attrs[attrColorspace],
-						Step:        parseStringInt64(attrs[attrStep]),
+						Tag:         firstNonEmpty(attrs[attrTag], attrs[attrDervgenTag]),
+						MediaType:   firstNonEmpty(attrs[attrMediaType], attrs[attrDervgenMediaType]),
+						Colorspace:  firstNonEmpty(attrs[attrColorspace], attrs[attrDervgenColorspace]),
+						Step:        parseStringInt64(firstNonEmpty(attrs[attrStep], attrs[attrDervgenStep])),
 						TimestampNs: ts,
-						Width:       parseStringUint32(attrs[attrWidth]),
-						Height:      parseStringUint32(attrs[attrHeight]),
-						Channels:    parseStringUint32(attrs[attrChannels]),
+						Width:       parseStringUint32(firstNonEmpty(attrs[attrWidth], attrs[attrDervgenWidth])),
+						Height:      parseStringUint32(firstNonEmpty(attrs[attrHeight], attrs[attrDervgenHeight])),
+						Channels:    parseStringUint32(firstNonEmpty(attrs[attrChannels], attrs[attrDervgenChannels])),
 						Metadata:    attrs,
 					})
 				}
@@ -482,11 +537,42 @@ func IngestOTLPLogs(ctx context.Context, store Store, tenantID, projectID string
 
 func extractResourceMeta(res OTLPResource, fallbackTenant, fallbackProject string) (tenantID, projectID, runID, serviceName string, configs map[string]string) {
 	configs = attrsToMap(res.Attributes)
-	tenantID = firstNonEmpty(fallbackTenant, configs[attrTenantID])
-	projectID = firstNonEmpty(fallbackProject, configs[attrProjectID])
+	tenantID = firstNonEmpty(fallbackTenant, configs[attrTenantID], configs[attrDervgenTenantID])
+	projectID = firstNonEmpty(fallbackProject, configs[attrProjectID], configs[attrDervgenProjectID])
 	serviceName = configs[attrService]
-	runID = firstNonEmpty(configs[attrRunID], serviceName, DefaultRunID)
+	runID = firstNonEmpty(configs[attrRunID], configs[attrDervgenRunID], serviceName, DefaultRunID)
 	return tenantID, projectID, runID, serviceName, configs
+}
+
+func appendHistogramPoints(dst []ScalarPoint, metricName string, dps []OTLPHistogramDataPoint) []ScalarPoint {
+	for i := range dps {
+		hdp := &dps[i]
+		attrs := attrsToMap(hdp.Attributes)
+		tag := metricName
+		if override := firstNonEmpty(attrs[attrTag], attrs[attrDervgenTag]); override != "" {
+			tag = override
+		}
+		step := parseStringInt64(firstNonEmpty(attrs[attrStep], attrs[attrDervgenStep]))
+		ts := parseAnyInt64(hdp.TimeUnixNs)
+		if ts == 0 {
+			ts = time.Now().UTC().UnixNano()
+		}
+		cnt := parseAnyInt64(hdp.Count)
+		dst = append(dst, ScalarPoint{Tag: tag + ".count", Step: step, Timestamp: ts, Value: float64(cnt)})
+		if hdp.Sum != nil && !math.IsNaN(*hdp.Sum) && !math.IsInf(*hdp.Sum, 0) {
+			dst = append(dst, ScalarPoint{Tag: tag + ".sum", Step: step, Timestamp: ts, Value: *hdp.Sum})
+			if cnt > 0 {
+				dst = append(dst, ScalarPoint{Tag: tag + ".mean", Step: step, Timestamp: ts, Value: *hdp.Sum / float64(cnt)})
+			}
+		}
+		if hdp.Min != nil && !math.IsNaN(*hdp.Min) && !math.IsInf(*hdp.Min, 0) {
+			dst = append(dst, ScalarPoint{Tag: tag + ".min", Step: step, Timestamp: ts, Value: *hdp.Min})
+		}
+		if hdp.Max != nil && !math.IsNaN(*hdp.Max) && !math.IsInf(*hdp.Max, 0) {
+			dst = append(dst, ScalarPoint{Tag: tag + ".max", Step: step, Timestamp: ts, Value: *hdp.Max})
+		}
+	}
+	return dst
 }
 
 func attrsToMap(attrs []OTLPKeyValue) map[string]string {
@@ -559,7 +645,12 @@ func normalizeSpanStatus(st *OTLPSpanStat) string {
 	switch c := st.Code.(type) {
 	case string:
 		u := strings.ToUpper(c)
-		if strings.Contains(u, spanStatusError) {
+		if strings.Contains(u, spanStatusError) || u == "2" {
+			return spanStatusError
+		}
+		return spanStatusOK
+	case json.Number:
+		if n, err := c.Int64(); err == nil && n == 2 {
 			return spanStatusError
 		}
 		return spanStatusOK
