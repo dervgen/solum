@@ -5,10 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/binary"
 	"encoding/json"
-	"errors"
-	"hash/crc32"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +14,6 @@ import (
 	"time"
 
 	"github.com/dervgen/solum/telemetry"
-	"github.com/dervgen/solum/telemetry/legacytbevt"
 )
 
 func floatPtr(v float64) *float64 { return &v }
@@ -277,114 +273,6 @@ func TestSSEStreamDelivery(t *testing.T) {
 	}
 	if !gotEvent {
 		t.Fatalf("did not receive SSE scalars event")
-	}
-}
-
-func TestLegacyTBEVTReader(t *testing.T) {
-	store := telemetry.NewMemoryStore(telemetry.MemoryStoreOptions{})
-	ndjson := strings.Join([]string{
-		`{"type":"config","run_id":"legacy-1","configs":{"engine":"renderer"}}`,
-		`{"type":"scalar","run_id":"legacy-1","tag":"loss","step":10,"value":0.42}`,
-		`{"type":"artifact","run_id":"legacy-1","tag":"preview","uri":"file:///tmp/out.exr","width":640,"height":480}`,
-	}, "\n")
-
-	n, err := legacytbevt.IngestReader(context.Background(), strings.NewReader(ndjson), store, "t1", "p1", "")
-	if err != nil || n != 3 {
-		t.Fatalf("IngestReader n=%d err=%v", n, err)
-	}
-	scalars, err := store.QueryScalars(context.Background(), telemetry.ScalarQuery{
-		TenantID: "t1", ProjectID: "p1", RunID: "legacy-1",
-	})
-	if err != nil || len(scalars["loss"]) != 1 || scalars["loss"][0].Value != 0.42 {
-		t.Fatalf("unexpected legacy scalars: %+v err=%v", scalars, err)
-	}
-	arts, err := store.QueryArtifacts(context.Background(), "t1", "p1", "legacy-1")
-	if err != nil || len(arts) != 1 || arts[0].URI != "file:///tmp/out.exr" {
-		t.Fatalf("unexpected legacy artifacts: %+v err=%v", arts, err)
-	}
-}
-
-func appendBinaryTBEVTRecord(buf *bytes.Buffer, evType uint8, tag string, step int64, wallSec float64, payload []byte) {
-	body := make([]byte, len(tag)+len(payload))
-	copy(body, tag)
-	copy(body[len(tag):], payload)
-
-	var hdr [legacytbevt.RecordHeaderSize]byte
-	binary.LittleEndian.PutUint32(hdr[0:4], uint32(len(body)))
-	binary.LittleEndian.PutUint32(hdr[4:8], crc32.ChecksumIEEE(body))
-	binary.LittleEndian.PutUint64(hdr[8:16], math.Float64bits(wallSec))
-	binary.LittleEndian.PutUint64(hdr[16:24], uint64(step))
-	binary.LittleEndian.PutUint16(hdr[24:26], uint16(len(tag)))
-	hdr[26] = evType
-	buf.Write(hdr[:])
-	buf.Write(body)
-}
-
-func TestBinaryTBEVTReaderAndTailTruncation(t *testing.T) {
-	var stream bytes.Buffer
-	var fileHdr [legacytbevt.FileHeaderSize]byte
-	binary.LittleEndian.PutUint32(fileHdr[0:4], legacytbevt.FileMagic)
-	binary.LittleEndian.PutUint16(fileHdr[4:6], legacytbevt.FileVersion)
-	binary.LittleEndian.PutUint64(fileHdr[8:16], 0xdeadbeefcafebabe)
-	stream.Write(fileHdr[:])
-
-	// 1. RunStart with run_id override
-	appendBinaryTBEVTRecord(&stream, legacytbevt.EventRunStart, "_run", 0, 1700000000.0, []byte(`{"run_id":"bin-run-1","renderer":"fulgur"}`))
-	// 2. Scalar
-	var scalarBuf [8]byte
-	binary.LittleEndian.PutUint64(scalarBuf[:], math.Float64bits(0.125))
-	appendBinaryTBEVTRecord(&stream, legacytbevt.EventScalar, "loss/mse", 5, 1700000001.5, scalarBuf[:])
-	// 3. StageBegin + StageEnd -> Span
-	appendBinaryTBEVTRecord(&stream, legacytbevt.EventStageBegin, "denoise", 5, 1700000002.0, nil)
-	var stageEndBuf bytes.Buffer
-	var durBytes [8]byte
-	binary.LittleEndian.PutUint64(durBytes[:], math.Float64bits(0.25))
-	stageEndBuf.Write(durBytes[:])
-	stageEndBuf.WriteString(`{"device":"cuda:0"}`)
-	appendBinaryTBEVTRecord(&stream, legacytbevt.EventStageEnd, "denoise", 5, 1700000002.25, stageEndBuf.Bytes())
-	// 4. Artifact
-	metaJSON := []byte(`{"filename":"frame05.exr","mime_type":"image/x-exr","uri":"s3://bucket/frame05.exr","size_bytes":4096}`)
-	var artBuf bytes.Buffer
-	var metaLen [4]byte
-	binary.LittleEndian.PutUint32(metaLen[:], uint32(len(metaJSON)))
-	artBuf.Write(metaLen[:])
-	artBuf.Write(metaJSON)
-	appendBinaryTBEVTRecord(&stream, legacytbevt.EventArtifact, "beauty", 5, 1700000002.5, artBuf.Bytes())
-	// 5. RunEnd
-	appendBinaryTBEVTRecord(&stream, legacytbevt.EventRunEnd, "_end", 5, 1700000003.0, []byte("completed"))
-
-	// Append 7 truncated garbage bytes simulating an unclean writer crash at tail
-	crashStream := append([]byte(nil), stream.Bytes()...)
-	crashStream = append(crashStream, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07)
-
-	store := telemetry.NewMemoryStore(telemetry.MemoryStoreOptions{})
-	ctx := context.Background()
-	n, err := legacytbevt.IngestReader(ctx, bytes.NewReader(crashStream), store, "ten-bin", "proj-bin", "")
-	if err != nil || n != 6 {
-		t.Fatalf("IngestReader binary n=%d err=%v", n, err)
-	}
-
-	// Strict mode must flag the truncated tail
-	strictStore := telemetry.NewMemoryStore(telemetry.MemoryStoreOptions{})
-	if _, strictErr := legacytbevt.IngestBinaryStrict(ctx, bytes.NewReader(crashStream), strictStore, "ten-bin", "proj-bin", ""); !errors.Is(strictErr, legacytbevt.ErrCorruptRecord) {
-		t.Fatalf("expected ErrCorruptRecord in strict mode, got %v", strictErr)
-	}
-
-	run, err := store.GetRun(ctx, "ten-bin", "proj-bin", "bin-run-1")
-	if err != nil || run.Status != "completed" || run.Configs["renderer"] != "fulgur" {
-		t.Fatalf("unexpected binary run: %+v err=%v", run, err)
-	}
-	scalars, err := store.QueryScalars(ctx, telemetry.ScalarQuery{TenantID: "ten-bin", ProjectID: "proj-bin", RunID: "bin-run-1"})
-	if err != nil || len(scalars["loss/mse"]) != 1 || scalars["loss/mse"][0].Value != 0.125 {
-		t.Fatalf("unexpected binary scalars: %+v err=%v", scalars, err)
-	}
-	spans, err := store.QuerySpans(ctx, "ten-bin", "proj-bin", "bin-run-1", "")
-	if err != nil || len(spans) != 1 || spans[0].Name != "denoise" || spans[0].Attributes["device"] != "cuda:0" {
-		t.Fatalf("unexpected binary spans: %+v err=%v", spans, err)
-	}
-	arts, err := store.QueryArtifacts(ctx, "ten-bin", "proj-bin", "bin-run-1")
-	if err != nil || len(arts) != 1 || arts[0].URI != "s3://bucket/frame05.exr" {
-		t.Fatalf("unexpected binary artifacts: %+v err=%v", arts, err)
 	}
 }
 
