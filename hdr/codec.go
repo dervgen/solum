@@ -157,11 +157,22 @@ func detectPNGChannels(img image.Image) uint32 {
 }
 
 // DecodeEXR decodes a single-part scanline OpenEXR v2 stream (NO_COMPRESSION, ZIPS, or ZIP)
-// with HALF, FLOAT, or UINT channels in pure Go (zero CGO).
+// with HALF, FLOAT, or UINT channels in pure Go (zero CGO), capped at DefaultMaxFrameBytes.
 func DecodeEXR(r io.Reader) (*DecodedFrame, error) {
-	data, err := io.ReadAll(io.LimitReader(r, int64(MaxImagePixels)*16+4<<20))
+	return DecodeEXRWithLimit(r, DefaultMaxFrameBytes)
+}
+
+// DecodeEXRWithLimit decodes a single-part scanline OpenEXR v2 stream with an explicit byte ceiling.
+func DecodeEXRWithLimit(r io.Reader, maxBytes int64) (*DecodedFrame, error) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxFrameBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("hdr: read exr stream: %w", err)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("hdr: OpenEXR stream exceeds %d byte limit", maxBytes)
 	}
 	hdr, pos, err := parseEXRHeader(data)
 	if err != nil {
@@ -415,7 +426,7 @@ func parseEXRHeader(data []byte) (exrHeader, int, error) {
 		return hdr, 0, fmt.Errorf("hdr: unsupported OpenEXR version %d", verFlags&0xff)
 	}
 	if (verFlags & (exrFlagTiled | exrFlagDeep | exrFlagMultiPart)) != 0 {
-		return hdr, 0, errors.New("hdr: tiled, deep, or multi-part OpenEXR not supported")
+		return hdr, 0, errors.New("hdr: tiled, deep, or multi-part OpenEXR not supported by pure-Go scanline decoder (expected single-part scanline NONE/ZIPS/ZIP)")
 	}
 
 	pos := 8

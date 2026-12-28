@@ -174,3 +174,115 @@ func TestHDRHTTPHandlerEndpoints(t *testing.T) {
 		t.Fatalf("unexpected compare payload: width=%d psnr=%v", cmp.Width, cmp.Metrics["psnr"])
 	}
 }
+
+func TestNEG36302HDRPreCacheAuthorizerAndTenantIsolation(t *testing.T) {
+	const w, h = 4, 4
+	mkFrame := func(rVal float32) *hdr.DecodedFrame {
+		raw := make([]byte, w*h*4*4)
+		off := 0
+		for range w * h {
+			for _, v := range []float32{rVal, 0.5, 0.25, 1.0} {
+				binary.LittleEndian.PutUint32(raw[off:off+4], math.Float32bits(v))
+				off += 4
+			}
+		}
+		f, err := hdr.Decode(hdr.RawImage{Width: w, Height: h, Channels: 4, Format: hdr.PixelFloat32, Pixels: raw})
+		if err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+		return f
+	}
+
+	loaderCalls := 0
+	var activeTenant string
+	handler := hdr.NewHandler(hdr.HandlerOptions{
+		Authorizer: func(r *http.Request, imageID string) (string, error) {
+			tenant := r.Header.Get("X-Tenant-ID")
+			if tenant == "" {
+				return "", hdr.ErrUnauthorized
+			}
+			if imageID == "tenant-a-only" && tenant != "tenant-a" {
+				return "", hdr.ErrForbidden
+			}
+			return tenant, nil
+		},
+		Loader: func(_ context.Context, id string) (*hdr.DecodedFrame, error) {
+			loaderCalls++
+			if activeTenant == "tenant-b" && id == "shared-id" {
+				return mkFrame(4.0), nil
+			}
+			return mkFrame(2.0), nil
+		},
+	})
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	doGet := func(path, tenant string) (int, []byte) {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+path, http.NoBody)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		if tenant != "" {
+			req.Header.Set("X-Tenant-ID", tenant)
+		}
+		activeTenant = tenant
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("Do %s: %v", path, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(resp.Body)
+		return resp.StatusCode, buf.Bytes()
+	}
+
+	// 1. Missing credentials -> 401 Unauthorized
+	codeUnauth, _ := doGet("/images/tenant-a-only/stats", "")
+	if codeUnauth != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated request, got %d", codeUnauth)
+	}
+
+	// 2. Tenant A warms cache for "tenant-a-only"
+	codeA, _ := doGet("/images/tenant-a-only/render", "tenant-a")
+	if codeA != http.StatusOK || loaderCalls != 1 {
+		t.Fatalf("expected 200 & loaderCalls=1 for tenant-a, got status=%d calls=%d", codeA, loaderCalls)
+	}
+	// Repeat Tenant A request -> served from cache (loaderCalls stays 1)
+	codeACached, _ := doGet("/images/tenant-a-only/stats", "tenant-a")
+	if codeACached != http.StatusOK || loaderCalls != 1 {
+		t.Fatalf("expected cache hit for tenant-a, got status=%d calls=%d", codeACached, loaderCalls)
+	}
+
+	// 3. NEG-363-02: Tenant B MUST receive 403 Forbidden BEFORE FrameCache.Get across all 4 endpoints!
+	for _, ep := range []string{
+		"/images/tenant-a-only/render",
+		"/images/tenant-a-only/probe?x=0&y=0",
+		"/images/tenant-a-only/stats",
+		"/images/compare?ref=tenant-a-only&cand=shared-id",
+	} {
+		codeB, _ := doGet(ep, "tenant-b")
+		if codeB != http.StatusForbidden {
+			t.Fatalf("SECURITY VIOLATION on %s: expected 403 Forbidden for cross-tenant cached frame, got %d", ep, codeB)
+		}
+	}
+
+	// 4. Composite cache key (scope + "\x00" + id) prevents cross-tenant collisions on identical image IDs
+	_, _ = doGet("/images/shared-id/probe?x=0&y=0", "tenant-a")
+	_, bodyB := doGet("/images/shared-id/probe?x=0&y=0", "tenant-b")
+	var probeB hdr.PixelProbe
+	if err := json.Unmarshal(bodyB, &probeB); err != nil {
+		t.Fatalf("decode tenant-b probe: %v", err)
+	}
+	if math.Abs(probeB.Linear[0]-4.0) > 1e-4 {
+		t.Fatalf("expected tenant-b isolated frame R=4.0 (not tenant-a cached R=2.0), got %v", probeB.Linear[0])
+	}
+
+	// 5. DecodeEXRWithLimit enforces MaxFrameBytes guard
+	var exrBuf bytes.Buffer
+	if err := hdr.EncodeEXR(&exrBuf, mkFrame(1.5), false); err != nil {
+		t.Fatalf("EncodeEXR: %v", err)
+	}
+	if _, err := hdr.DecodeEXRWithLimit(bytes.NewReader(exrBuf.Bytes()), 16); err == nil {
+		t.Fatalf("expected DecodeEXRWithLimit to reject stream exceeding 16-byte limit")
+	}
+}

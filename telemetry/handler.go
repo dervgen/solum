@@ -89,6 +89,11 @@ func (h *handler) decodeJSONBody(r *http.Request, dst any) (int, error) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		_ = r.Body.Close()
 	}()
+	if ct := strings.ToLower(strings.TrimSpace(r.Header.Get(headerContentType))); ct != "" &&
+		!strings.HasPrefix(ct, "application/json") &&
+		!strings.Contains(ct, "+json") {
+		return http.StatusUnsupportedMediaType, errors.New("unsupported Content-Type (only application/json OTLP/HTTP payloads are supported; set OTEL_EXPORTER_OTLP_PROTOCOL=http/json)")
+	}
 	limit := h.opts.MaxBodyBytes
 	reader := io.LimitReader(r.Body, limit+1)
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get(headerContentEncoding)), encodingGzip) {
@@ -143,11 +148,17 @@ func (h *handler) handleIngestMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tenantID, projectID := h.resolveScope(r)
-	if err := IngestOTLPMetrics(r.Context(), h.store, tenantID, projectID, req); err != nil {
+	rejected, err := IngestOTLPMetricsWithStats(r.Context(), h.store, tenantID, projectID, req)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{keyPartialSuccess: map[string]any{}})
+	partial := map[string]any{}
+	if rejected > 0 {
+		partial["rejectedDataPoints"] = rejected
+		partial["errorMessage"] = "dropped non-finite or empty metric data points"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{keyPartialSuccess: partial})
 }
 
 func (h *handler) handleIngestTraces(w http.ResponseWriter, r *http.Request) {
@@ -376,6 +387,14 @@ func (h *handler) handleStream(w http.ResponseWriter, r *http.Request) {
 
 // IngestOTLPMetrics normalizes an OTLP/HTTP JSON metrics payload into scalar points in store.
 func IngestOTLPMetrics(ctx context.Context, store Store, tenantID, projectID string, req OTLPMetricsRequest) error {
+	_, err := IngestOTLPMetricsWithStats(ctx, store, tenantID, projectID, req)
+	return err
+}
+
+// IngestOTLPMetricsWithStats normalizes an OTLP/HTTP JSON metrics payload into scalar points in store
+// and returns the count of non-finite or empty metric data points dropped during normalization.
+func IngestOTLPMetricsWithStats(ctx context.Context, store Store, tenantID, projectID string, req OTLPMetricsRequest) (int64, error) {
+	var rejected int64
 	for _, rm := range req.ResourceMetrics {
 		tID, pID, runID, svc, cfg := extractResourceMeta(rm.Resource, tenantID, projectID)
 		if err := store.UpsertRun(ctx, Run{
@@ -385,7 +404,7 @@ func IngestOTLPMetrics(ctx context.Context, store Store, tenantID, projectID str
 			ServiceName: svc,
 			Configs:     cfg,
 		}); err != nil {
-			return err
+			return rejected, err
 		}
 
 		var points []ScalarPoint
@@ -401,6 +420,7 @@ func IngestOTLPMetrics(ctx context.Context, store Store, tenantID, projectID str
 				for _, dp := range dps {
 					val, ok := parseNumberDataPoint(dp)
 					if !ok || math.IsNaN(val) || math.IsInf(val, 0) {
+						rejected++
 						continue
 					}
 					attrs := attrsToMap(dp.Attributes)
@@ -421,15 +441,17 @@ func IngestOTLPMetrics(ctx context.Context, store Store, tenantID, projectID str
 					})
 				}
 				if metric.Histogram != nil {
-					points = appendHistogramPoints(points, metric.Name, metric.Histogram.DataPoints)
+					var histRejected int64
+					points, histRejected = appendHistogramPoints(points, metric.Name, metric.Histogram.DataPoints)
+					rejected += histRejected
 				}
 			}
 		}
 		if err := store.AppendScalars(ctx, tID, pID, runID, points); err != nil {
-			return err
+			return rejected, err
 		}
 	}
-	return nil
+	return rejected, nil
 }
 
 // IngestOTLPTraces normalizes an OTLP/HTTP JSON traces payload into span records in store.
@@ -512,7 +534,7 @@ func IngestOTLPLogs(ctx context.Context, store Store, tenantID, projectID string
 				if uri := firstNonEmpty(attrs[attrArtifact], attrs[attrResource], attrs[attrDervgenResourceURI]); uri != "" {
 					artifacts = append(artifacts, ArtifactRecord{
 						URI:         uri,
-						Tag:         firstNonEmpty(attrs[attrTag], attrs[attrDervgenTag]),
+						Tag:         firstNonEmpty(attrs[attrArtifactTag], attrs[attrTag], attrs[attrDervgenTag]),
 						MediaType:   firstNonEmpty(attrs[attrMediaType], attrs[attrDervgenMediaType]),
 						Colorspace:  firstNonEmpty(attrs[attrColorspace], attrs[attrDervgenColorspace]),
 						Step:        parseStringInt64(firstNonEmpty(attrs[attrStep], attrs[attrDervgenStep])),
@@ -544,7 +566,8 @@ func extractResourceMeta(res OTLPResource, fallbackTenant, fallbackProject strin
 	return tenantID, projectID, runID, serviceName, configs
 }
 
-func appendHistogramPoints(dst []ScalarPoint, metricName string, dps []OTLPHistogramDataPoint) []ScalarPoint {
+func appendHistogramPoints(dst []ScalarPoint, metricName string, dps []OTLPHistogramDataPoint) ([]ScalarPoint, int64) {
+	var rejected int64
 	for i := range dps {
 		hdp := &dps[i]
 		attrs := attrsToMap(hdp.Attributes)
@@ -559,20 +582,32 @@ func appendHistogramPoints(dst []ScalarPoint, metricName string, dps []OTLPHisto
 		}
 		cnt := parseAnyInt64(hdp.Count)
 		dst = append(dst, ScalarPoint{Tag: tag + ".count", Step: step, Timestamp: ts, Value: float64(cnt)})
-		if hdp.Sum != nil && !math.IsNaN(*hdp.Sum) && !math.IsInf(*hdp.Sum, 0) {
-			dst = append(dst, ScalarPoint{Tag: tag + ".sum", Step: step, Timestamp: ts, Value: *hdp.Sum})
-			if cnt > 0 {
-				dst = append(dst, ScalarPoint{Tag: tag + ".mean", Step: step, Timestamp: ts, Value: *hdp.Sum / float64(cnt)})
+		if hdp.Sum != nil {
+			if math.IsNaN(*hdp.Sum) || math.IsInf(*hdp.Sum, 0) {
+				rejected++
+			} else {
+				dst = append(dst, ScalarPoint{Tag: tag + ".sum", Step: step, Timestamp: ts, Value: *hdp.Sum})
+				if cnt > 0 {
+					dst = append(dst, ScalarPoint{Tag: tag + ".mean", Step: step, Timestamp: ts, Value: *hdp.Sum / float64(cnt)})
+				}
 			}
 		}
-		if hdp.Min != nil && !math.IsNaN(*hdp.Min) && !math.IsInf(*hdp.Min, 0) {
-			dst = append(dst, ScalarPoint{Tag: tag + ".min", Step: step, Timestamp: ts, Value: *hdp.Min})
+		if hdp.Min != nil {
+			if math.IsNaN(*hdp.Min) || math.IsInf(*hdp.Min, 0) {
+				rejected++
+			} else {
+				dst = append(dst, ScalarPoint{Tag: tag + ".min", Step: step, Timestamp: ts, Value: *hdp.Min})
+			}
 		}
-		if hdp.Max != nil && !math.IsNaN(*hdp.Max) && !math.IsInf(*hdp.Max, 0) {
-			dst = append(dst, ScalarPoint{Tag: tag + ".max", Step: step, Timestamp: ts, Value: *hdp.Max})
+		if hdp.Max != nil {
+			if math.IsNaN(*hdp.Max) || math.IsInf(*hdp.Max, 0) {
+				rejected++
+			} else {
+				dst = append(dst, ScalarPoint{Tag: tag + ".max", Step: step, Timestamp: ts, Value: *hdp.Max})
+			}
 		}
 	}
-	return dst
+	return dst, rejected
 }
 
 func attrsToMap(attrs []OTLPKeyValue) map[string]string {

@@ -479,6 +479,107 @@ func TestGzipIngestDervgenCompatHistogramAndSteplessLTTB(t *testing.T) {
 	}
 }
 
+func TestProtobuf415PartialSuccessArtifactTagAndSSEResync(t *testing.T) {
+	store := telemetry.NewMemoryStore(telemetry.MemoryStoreOptions{})
+	h := telemetry.NewHandler(store, telemetry.HandlerOptions{})
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	// 1. IMPL-P1-04: Non-JSON Content-Type (application/x-protobuf) returns 415 with OTEL_EXPORTER_OTLP_PROTOCOL=http/json hint
+	pbReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/otlp/v1/metrics", bytes.NewReader([]byte{0x0a, 0x04, 0x08, 0x01}))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	pbReq.Header.Set("Content-Type", "application/x-protobuf")
+	pbResp, err := http.DefaultClient.Do(pbReq)
+	if err != nil {
+		t.Fatalf("POST protobuf: %v", err)
+	}
+	var pbErr map[string]string
+	_ = json.NewDecoder(pbResp.Body).Decode(&pbErr)
+	_ = pbResp.Body.Close()
+	if pbResp.StatusCode != http.StatusUnsupportedMediaType || !strings.Contains(pbErr["error"], "OTEL_EXPORTER_OTLP_PROTOCOL=http/json") {
+		t.Fatalf("expected 415 with protocol hint, got status=%d body=%+v", pbResp.StatusCode, pbErr)
+	}
+
+	// 2. IMPL-P1-04: Empty data point reports partialSuccess.rejectedDataPoints
+	rawMetrics := `{"resourceMetrics":[{"resource":{"attributes":[{"key":"run_id","value":{"stringValue":"run-ps"}}]},"scopeMetrics":[{"metrics":[{"name":"loss","gauge":{"dataPoints":[{"asDouble":0.5},{"attributes":[{"key":"step","value":{"intValue":"2"}}]}]}}]}]}]}`
+	mReq, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/otlp/v1/metrics", strings.NewReader(rawMetrics))
+	mReq.Header.Set("Content-Type", "application/json")
+	mResp, err := http.DefaultClient.Do(mReq)
+	if err != nil {
+		t.Fatalf("POST metrics: %v", err)
+	}
+	var psBody struct {
+		PartialSuccess struct {
+			RejectedDataPoints int64 `json:"rejectedDataPoints"`
+		} `json:"partialSuccess"`
+	}
+	if err := json.NewDecoder(mResp.Body).Decode(&psBody); err != nil {
+		t.Fatalf("decode partialSuccess: %v", err)
+	}
+	_ = mResp.Body.Close()
+	if psBody.PartialSuccess.RejectedDataPoints != 1 {
+		t.Fatalf("expected rejectedDataPoints=1, got %+v", psBody)
+	}
+
+	// 3. ARCH-P1-02: artifact.tag attribute extracted into ArtifactRecord.Tag
+	logsPayload := telemetry.OTLPLogsRequest{
+		ResourceLogs: []telemetry.OTLPResourceLogs{{
+			Resource: telemetry.OTLPResource{
+				Attributes: []telemetry.OTLPKeyValue{{Key: "run_id", Value: telemetry.OTLPAnyValue{StringValue: "run-ps"}}},
+			},
+			ScopeLogs: []telemetry.OTLPScopeLogs{{
+				LogRecords: []telemetry.OTLPLogRecord{{
+					Body: telemetry.OTLPAnyValue{StringValue: "exr saved"},
+					Attributes: []telemetry.OTLPKeyValue{
+						{Key: "artifact.uri", Value: telemetry.OTLPAnyValue{StringValue: "cas://sha256/deadbeef"}},
+						{Key: "artifact.tag", Value: telemetry.OTLPAnyValue{StringValue: "aov/albedo"}},
+					},
+				}},
+			}},
+		}},
+	}
+	postJSON(t, srv.URL+"/otlp/v1/logs", "", "", logsPayload, http.StatusOK)
+	var artsResp struct {
+		Artifacts []telemetry.ArtifactRecord `json:"artifacts"`
+	}
+	getJSON(t, srv.URL+"/runs/run-ps/artifacts", "", "", http.StatusOK, &artsResp)
+	if len(artsResp.Artifacts) != 1 || artsResp.Artifacts[0].Tag != "aov/albedo" {
+		t.Fatalf("expected artifact.tag='aov/albedo', got %+v", artsResp.Artifacts)
+	}
+
+	// 4. IMPL-P2-02: Slow SSE subscriber receives coalesced EventKindResync with exact dropped count
+	ch, unsub := store.Subscribe("t1", "p1", "burst-run")
+	defer unsub()
+	const totalBurst = 100
+	for i := range totalBurst {
+		if err := store.AppendScalars(context.Background(), "t1", "p1", "burst-run", []telemetry.ScalarPoint{
+			{Tag: "fps", Step: int64(i), Value: float64(i)},
+		}); err != nil {
+			t.Fatalf("AppendScalars %d: %v", i, err)
+		}
+	}
+	var delivered, dropped int64
+	for {
+		select {
+		case ev := <-ch:
+			if ev.Kind == telemetry.EventKindResync {
+				if m, ok := ev.Payload.(map[string]int64); ok {
+					dropped += m["dropped"]
+				}
+			} else {
+				delivered++
+			}
+		default:
+			if delivered+dropped != totalBurst || dropped == 0 {
+				t.Fatalf("expected delivered(%d) + dropped(%d) == %d with dropped > 0", delivered, dropped, totalBurst)
+			}
+			return
+		}
+	}
+}
+
 func postJSON(t *testing.T, url, tenantID, projectID string, body any, wantStatus int) {
 	t.Helper()
 	b, err := json.Marshal(body)

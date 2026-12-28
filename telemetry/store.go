@@ -43,10 +43,16 @@ type runData struct {
 	artifacts []ArtifactRecord
 }
 
+type subEntry struct {
+	ch      chan Event
+	dropped int64
+	mu      sync.Mutex
+}
+
 // MemoryStore is a thread-safe in-memory bounded ring Store implementation with SSE fan-out.
 type MemoryStore struct {
 	runs        map[string]*runData
-	subscribers map[string]map[chan Event]struct{}
+	subscribers map[string]map[*subEntry]struct{}
 	opts        MemoryStoreOptions
 	mu          sync.RWMutex
 	subMu       sync.RWMutex
@@ -74,7 +80,7 @@ func NewMemoryStore(opts MemoryStoreOptions) *MemoryStore {
 	}
 	return &MemoryStore{
 		runs:        make(map[string]*runData),
-		subscribers: make(map[string]map[chan Event]struct{}),
+		subscribers: make(map[string]map[*subEntry]struct{}),
 		opts:        opts,
 	}
 }
@@ -302,7 +308,7 @@ func (s *MemoryStore) AppendScalars(_ context.Context, tenantID, projectID, runI
 	return nil
 }
 
-// QueryScalars retrieves scalar series for a run, applying LTTB downsampling when exceeding MaxPoints.
+// QueryScalars retrieves scalar series for a run, applying LTTB downsampling outside the store lock.
 func (s *MemoryStore) QueryScalars(_ context.Context, query ScalarQuery) (map[string][]ScalarPoint, error) {
 	maxPts := query.MaxPoints
 	if maxPts <= 0 {
@@ -310,16 +316,24 @@ func (s *MemoryStore) QueryScalars(_ context.Context, query ScalarQuery) (map[st
 	}
 
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	rd, ok := s.runs[runScopeKey(query.TenantID, query.ProjectID, query.RunID)]
 	if !ok {
+		s.mu.RUnlock()
 		return nil, ErrRunNotFound
 	}
-	result := make(map[string][]ScalarPoint, len(rd.scalars))
+	snapshot := make(map[string][]ScalarPoint, len(rd.scalars))
 	for tag, pts := range rd.scalars {
 		if query.Tag != "" && tag != query.Tag {
 			continue
 		}
+		cp := make([]ScalarPoint, len(pts))
+		copy(cp, pts)
+		snapshot[tag] = cp
+	}
+	s.mu.RUnlock()
+
+	result := make(map[string][]ScalarPoint, len(snapshot))
+	for tag, pts := range snapshot {
 		result[tag] = DownsampleLTTB(pts, maxPts)
 	}
 	return result, nil
@@ -455,20 +469,22 @@ func (s *MemoryStore) QueryArtifacts(_ context.Context, tenantID, projectID, run
 // Subscribe registers a tenant/project-scoped live event channel for runID (or "" for all runs in the same tenant/project).
 func (s *MemoryStore) Subscribe(tenantID, projectID, runID string) (<-chan Event, func()) {
 	scopeKey := runScopeKey(tenantID, projectID, runID)
-	ch := make(chan Event, subscriberBufferSize)
+	sub := &subEntry{
+		ch: make(chan Event, subscriberBufferSize),
+	}
 	s.subMu.Lock()
 	if s.subscribers[scopeKey] == nil {
-		s.subscribers[scopeKey] = make(map[chan Event]struct{})
+		s.subscribers[scopeKey] = make(map[*subEntry]struct{})
 	}
-	s.subscribers[scopeKey][ch] = struct{}{}
+	s.subscribers[scopeKey][sub] = struct{}{}
 	s.subMu.Unlock()
 
 	cancel := func() {
 		s.subMu.Lock()
 		if subs, ok := s.subscribers[scopeKey]; ok {
-			if _, exists := subs[ch]; exists {
-				delete(subs, ch)
-				close(ch)
+			if _, exists := subs[sub]; exists {
+				delete(subs, sub)
+				close(sub.ch)
 			}
 			if len(subs) == 0 {
 				delete(s.subscribers, scopeKey)
@@ -476,7 +492,7 @@ func (s *MemoryStore) Subscribe(tenantID, projectID, runID string) (<-chan Event
 		}
 		s.subMu.Unlock()
 	}
-	return ch, cancel
+	return sub.ch, cancel
 }
 
 func (s *MemoryStore) publish(ev Event) {
@@ -489,11 +505,55 @@ func (s *MemoryStore) publish(ev Event) {
 		keys = append(keys, wildcardKey)
 	}
 	for _, key := range keys {
-		for ch := range s.subscribers[key] {
-			select {
-			case ch <- ev:
-			default:
+		for sub := range s.subscribers[key] {
+			deliverOrResync(sub, ev)
+		}
+	}
+}
+
+func deliverOrResync(sub *subEntry, ev Event) {
+	sub.mu.Lock()
+	defer sub.mu.Unlock()
+	if sub.dropped > 0 {
+		resyncEv := Event{
+			Kind:      EventKindResync,
+			RunID:     ev.RunID,
+			TenantID:  ev.TenantID,
+			ProjectID: ev.ProjectID,
+			Payload:   map[string]int64{"dropped": sub.dropped},
+		}
+		select {
+		case sub.ch <- resyncEv:
+			sub.dropped = 0
+		default:
+		}
+	}
+	select {
+	case sub.ch <- ev:
+	default:
+		select {
+		case old := <-sub.ch:
+			if old.Kind == EventKindResync {
+				if m, ok := old.Payload.(map[string]int64); ok {
+					sub.dropped += m["dropped"]
+				}
+			} else {
+				sub.dropped++
 			}
+		default:
+		}
+		sub.dropped++
+		resyncEv := Event{
+			Kind:      EventKindResync,
+			RunID:     ev.RunID,
+			TenantID:  ev.TenantID,
+			ProjectID: ev.ProjectID,
+			Payload:   map[string]int64{"dropped": sub.dropped},
+		}
+		select {
+		case sub.ch <- resyncEv:
+			sub.dropped = 0
+		default:
 		}
 	}
 }
