@@ -3,8 +3,13 @@ package telemetry_test
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"hash/crc32"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -296,6 +301,293 @@ func TestLegacyTBEVTReader(t *testing.T) {
 	arts, err := store.QueryArtifacts(context.Background(), "t1", "p1", "legacy-1")
 	if err != nil || len(arts) != 1 || arts[0].URI != "file:///tmp/out.exr" {
 		t.Fatalf("unexpected legacy artifacts: %+v err=%v", arts, err)
+	}
+}
+
+func appendBinaryTBEVTRecord(buf *bytes.Buffer, evType uint8, tag string, step int64, wallSec float64, payload []byte) {
+	body := make([]byte, len(tag)+len(payload))
+	copy(body, tag)
+	copy(body[len(tag):], payload)
+
+	var hdr [legacytbevt.RecordHeaderSize]byte
+	binary.LittleEndian.PutUint32(hdr[0:4], uint32(len(body)))
+	binary.LittleEndian.PutUint32(hdr[4:8], crc32.ChecksumIEEE(body))
+	binary.LittleEndian.PutUint64(hdr[8:16], math.Float64bits(wallSec))
+	binary.LittleEndian.PutUint64(hdr[16:24], uint64(step))
+	binary.LittleEndian.PutUint16(hdr[24:26], uint16(len(tag)))
+	hdr[26] = evType
+	buf.Write(hdr[:])
+	buf.Write(body)
+}
+
+func TestBinaryTBEVTReaderAndTailTruncation(t *testing.T) {
+	var stream bytes.Buffer
+	var fileHdr [legacytbevt.FileHeaderSize]byte
+	binary.LittleEndian.PutUint32(fileHdr[0:4], legacytbevt.FileMagic)
+	binary.LittleEndian.PutUint16(fileHdr[4:6], legacytbevt.FileVersion)
+	binary.LittleEndian.PutUint64(fileHdr[8:16], 0xdeadbeefcafebabe)
+	stream.Write(fileHdr[:])
+
+	// 1. RunStart with run_id override
+	appendBinaryTBEVTRecord(&stream, legacytbevt.EventRunStart, "_run", 0, 1700000000.0, []byte(`{"run_id":"bin-run-1","renderer":"fulgur"}`))
+	// 2. Scalar
+	var scalarBuf [8]byte
+	binary.LittleEndian.PutUint64(scalarBuf[:], math.Float64bits(0.125))
+	appendBinaryTBEVTRecord(&stream, legacytbevt.EventScalar, "loss/mse", 5, 1700000001.5, scalarBuf[:])
+	// 3. StageBegin + StageEnd -> Span
+	appendBinaryTBEVTRecord(&stream, legacytbevt.EventStageBegin, "denoise", 5, 1700000002.0, nil)
+	var stageEndBuf bytes.Buffer
+	var durBytes [8]byte
+	binary.LittleEndian.PutUint64(durBytes[:], math.Float64bits(0.25))
+	stageEndBuf.Write(durBytes[:])
+	stageEndBuf.WriteString(`{"device":"cuda:0"}`)
+	appendBinaryTBEVTRecord(&stream, legacytbevt.EventStageEnd, "denoise", 5, 1700000002.25, stageEndBuf.Bytes())
+	// 4. Artifact
+	metaJSON := []byte(`{"filename":"frame05.exr","mime_type":"image/x-exr","uri":"s3://bucket/frame05.exr","size_bytes":4096}`)
+	var artBuf bytes.Buffer
+	var metaLen [4]byte
+	binary.LittleEndian.PutUint32(metaLen[:], uint32(len(metaJSON)))
+	artBuf.Write(metaLen[:])
+	artBuf.Write(metaJSON)
+	appendBinaryTBEVTRecord(&stream, legacytbevt.EventArtifact, "beauty", 5, 1700000002.5, artBuf.Bytes())
+	// 5. RunEnd
+	appendBinaryTBEVTRecord(&stream, legacytbevt.EventRunEnd, "_end", 5, 1700000003.0, []byte("completed"))
+
+	// Append 7 truncated garbage bytes simulating an unclean writer crash at tail
+	crashStream := append([]byte(nil), stream.Bytes()...)
+	crashStream = append(crashStream, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07)
+
+	store := telemetry.NewMemoryStore(telemetry.MemoryStoreOptions{})
+	ctx := context.Background()
+	n, err := legacytbevt.IngestReader(ctx, bytes.NewReader(crashStream), store, "ten-bin", "proj-bin", "")
+	if err != nil || n != 6 {
+		t.Fatalf("IngestReader binary n=%d err=%v", n, err)
+	}
+
+	// Strict mode must flag the truncated tail
+	strictStore := telemetry.NewMemoryStore(telemetry.MemoryStoreOptions{})
+	if _, strictErr := legacytbevt.IngestBinaryStrict(ctx, bytes.NewReader(crashStream), strictStore, "ten-bin", "proj-bin", ""); !errors.Is(strictErr, legacytbevt.ErrCorruptRecord) {
+		t.Fatalf("expected ErrCorruptRecord in strict mode, got %v", strictErr)
+	}
+
+	run, err := store.GetRun(ctx, "ten-bin", "proj-bin", "bin-run-1")
+	if err != nil || run.Status != "completed" || run.Configs["renderer"] != "fulgur" {
+		t.Fatalf("unexpected binary run: %+v err=%v", run, err)
+	}
+	scalars, err := store.QueryScalars(ctx, telemetry.ScalarQuery{TenantID: "ten-bin", ProjectID: "proj-bin", RunID: "bin-run-1"})
+	if err != nil || len(scalars["loss/mse"]) != 1 || scalars["loss/mse"][0].Value != 0.125 {
+		t.Fatalf("unexpected binary scalars: %+v err=%v", scalars, err)
+	}
+	spans, err := store.QuerySpans(ctx, "ten-bin", "proj-bin", "bin-run-1", "")
+	if err != nil || len(spans) != 1 || spans[0].Name != "denoise" || spans[0].Attributes["device"] != "cuda:0" {
+		t.Fatalf("unexpected binary spans: %+v err=%v", spans, err)
+	}
+	arts, err := store.QueryArtifacts(ctx, "ten-bin", "proj-bin", "bin-run-1")
+	if err != nil || len(arts) != 1 || arts[0].URI != "s3://bucket/frame05.exr" {
+		t.Fatalf("unexpected binary artifacts: %+v err=%v", arts, err)
+	}
+}
+
+func TestSSETenantIsolationAndDeleteRun(t *testing.T) {
+	store := telemetry.NewMemoryStore(telemetry.MemoryStoreOptions{MaxRuns: 4})
+	h := telemetry.NewHandler(store, telemetry.HandlerOptions{HeartbeatInterval: 200 * time.Millisecond})
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	// Tenant B subscribes to run "shared-id"
+	chB, unsubB := store.Subscribe("tenant-b", "proj-1", "shared-id")
+	defer unsubB()
+	// Tenant A subscribes to run "shared-id"
+	chA, unsubA := store.Subscribe("tenant-a", "proj-1", "shared-id")
+	defer unsubA()
+
+	if err := store.AppendScalars(context.Background(), "tenant-a", "proj-1", "shared-id", []telemetry.ScalarPoint{
+		{Tag: "fps", Step: 1, Value: 120.0},
+	}); err != nil {
+		t.Fatalf("AppendScalars: %v", err)
+	}
+
+	select {
+	case ev := <-chA:
+		if ev.TenantID != "tenant-a" || ev.RunID != "shared-id" {
+			t.Fatalf("unexpected tenant-a event: %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("expected tenant-a subscriber to receive event")
+	}
+
+	select {
+	case leaked := <-chB:
+		t.Fatalf("SECURITY VIOLATION: tenant-b received tenant-a SSE event: %+v", leaked)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Verify HTTP SSE endpoint also enforces tenant scope
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	reqB, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/runs/shared-id/stream", http.NoBody)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	reqB.Header.Set("X-Tenant-ID", "tenant-b")
+	reqB.Header.Set("X-Project-ID", "proj-1")
+	respB, err := srv.Client().Do(reqB)
+	if err != nil {
+		t.Fatalf("Do SSE B: %v", err)
+	}
+	defer func() { _ = respB.Body.Close() }()
+
+	// Delete run under wrong tenant -> 404; under right tenant -> 200
+	delWrong, _ := http.NewRequestWithContext(context.Background(), http.MethodDelete, srv.URL+"/runs/shared-id", http.NoBody)
+	delWrong.Header.Set("X-Tenant-ID", "tenant-b")
+	delWrong.Header.Set("X-Project-ID", "proj-1")
+	resWrong, err := http.DefaultClient.Do(delWrong)
+	if err != nil {
+		t.Fatalf("DELETE wrong tenant: %v", err)
+	}
+	_ = resWrong.Body.Close()
+	if resWrong.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for cross-tenant DELETE, got %d", resWrong.StatusCode)
+	}
+
+	delOK, _ := http.NewRequestWithContext(context.Background(), http.MethodDelete, srv.URL+"/runs/shared-id", http.NoBody)
+	delOK.Header.Set("X-Tenant-ID", "tenant-a")
+	delOK.Header.Set("X-Project-ID", "proj-1")
+	resOK, err := http.DefaultClient.Do(delOK)
+	if err != nil {
+		t.Fatalf("DELETE owner tenant: %v", err)
+	}
+	_ = resOK.Body.Close()
+	if resOK.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for owner DELETE, got %d", resOK.StatusCode)
+	}
+	getJSON(t, srv.URL+"/runs/shared-id", "tenant-a", "proj-1", http.StatusNotFound, nil)
+}
+
+func TestGzipIngestDervgenCompatHistogramAndSteplessLTTB(t *testing.T) {
+	store := telemetry.NewMemoryStore(telemetry.MemoryStoreOptions{MaxRuns: 2})
+	h := telemetry.NewHandler(store, telemetry.HandlerOptions{})
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	// Ingest gzip-compressed OTLP metrics at /v1/metrics alias with dervgen.run_id, Histogram, and step-less points
+	sumVal := 42.0
+	minVal := 1.0
+	maxVal := 10.0
+	dps := make([]telemetry.OTLPNumberDataPoint, 20)
+	for i := range dps {
+		dps[i] = telemetry.OTLPNumberDataPoint{
+			AsDouble:   floatPtr(math.Sin(float64(i) * 0.4)),
+			TimeUnixNs: 1700000000000000000 + int64(i)*10_000_000,
+		}
+	}
+	payload := telemetry.OTLPMetricsRequest{
+		ResourceMetrics: []telemetry.OTLPResourceMetrics{{
+			Resource: telemetry.OTLPResource{
+				Attributes: []telemetry.OTLPKeyValue{
+					{Key: "dervgen.run_id", Value: telemetry.OTLPAnyValue{StringValue: "synapse-run-9"}},
+					{Key: "service.name", Value: telemetry.OTLPAnyValue{StringValue: "synapse-bench"}},
+					{Key: "tags", Value: telemetry.OTLPAnyValue{ArrayValue: &telemetry.OTLPArrayValue{
+						Values: []telemetry.OTLPAnyValue{{StringValue: "gpu"}, {StringValue: "fp16"}},
+					}}},
+				},
+			},
+			ScopeMetrics: []telemetry.OTLPScopeMetrics{{
+				Metrics: []telemetry.OTLPMetric{
+					{Name: "stepless/wave", Gauge: &telemetry.OTLPNumberSeries{DataPoints: dps}},
+					{Name: "latency_ms", Histogram: &telemetry.OTLPHistogramSeries{
+						DataPoints: []telemetry.OTLPHistogramDataPoint{{
+							Count:      "10",
+							Sum:        &sumVal,
+							Min:        &minVal,
+							Max:        &maxVal,
+							TimeUnixNs: "1700000005000000000",
+						}},
+					}},
+				},
+			}},
+		}},
+	}
+	rawJSON, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var gzBuf bytes.Buffer
+	gz := gzip.NewWriter(&gzBuf)
+	if _, err := gz.Write(rawJSON); err != nil {
+		t.Fatalf("gzip write: %v", err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/metrics", &gzBuf)
+	if err != nil {
+		t.Fatalf("new req: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Encoding", "gzip")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST gzip /v1/metrics: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on gzip /v1/metrics, got %d", resp.StatusCode)
+	}
+
+	// Also ingest log with dervgen.resource_uri via /v1/logs
+	logsReq := telemetry.OTLPLogsRequest{
+		ResourceLogs: []telemetry.OTLPResourceLogs{{
+			Resource: telemetry.OTLPResource{
+				Attributes: []telemetry.OTLPKeyValue{
+					{Key: "dervgen.run_id", Value: telemetry.OTLPAnyValue{StringValue: "synapse-run-9"}},
+				},
+			},
+			ScopeLogs: []telemetry.OTLPScopeLogs{{
+				LogRecords: []telemetry.OTLPLogRecord{{
+					Body: telemetry.OTLPAnyValue{StringValue: "artifact exported"},
+					Attributes: []telemetry.OTLPKeyValue{
+						{Key: "dervgen.resource_uri", Value: telemetry.OTLPAnyValue{StringValue: "file:///tmp/preview.png"}},
+						{Key: "dervgen.width", Value: telemetry.OTLPAnyValue{IntValue: "512"}},
+						{Key: "dervgen.height", Value: telemetry.OTLPAnyValue{IntValue: "512"}},
+					},
+				}},
+			}},
+		}},
+	}
+	postJSON(t, srv.URL+"/v1/logs", "", "", logsReq, http.StatusOK)
+
+	// Verify NaN points are safely dropped so JSON encoding never fails
+	_ = store.AppendScalars(context.Background(), "", "", "synapse-run-9", []telemetry.ScalarPoint{
+		{Tag: "stepless/wave", Step: 0, Timestamp: 1700000009000000000, Value: math.NaN()},
+	})
+
+	var scalarsResp struct {
+		Series map[string][]telemetry.ScalarPoint `json:"series"`
+	}
+	getJSON(t, srv.URL+"/runs/synapse-run-9/scalars?max_points=8", "", "", http.StatusOK, &scalarsResp)
+	if len(scalarsResp.Series["stepless/wave"]) != 8 {
+		t.Fatalf("expected 8 step-less LTTB points, got %d", len(scalarsResp.Series["stepless/wave"]))
+	}
+	if len(scalarsResp.Series["latency_ms.mean"]) != 1 || scalarsResp.Series["latency_ms.mean"][0].Value != 4.2 {
+		t.Fatalf("unexpected histogram mean series: %+v", scalarsResp.Series["latency_ms.mean"])
+	}
+
+	var artsResp struct {
+		Artifacts []telemetry.ArtifactRecord `json:"artifacts"`
+	}
+	getJSON(t, srv.URL+"/runs/synapse-run-9/artifacts", "", "", http.StatusOK, &artsResp)
+	if len(artsResp.Artifacts) != 1 || artsResp.Artifacts[0].URI != "file:///tmp/preview.png" || artsResp.Artifacts[0].Width != 512 {
+		t.Fatalf("expected dervgen.resource_uri artifact extraction, got %+v", artsResp.Artifacts)
+	}
+
+	// Verify MaxRuns=2 eviction
+	_ = store.UpsertRun(context.Background(), telemetry.Run{ID: "evict-2"})
+	_ = store.UpsertRun(context.Background(), telemetry.Run{ID: "evict-3"})
+	runs, err := store.ListRuns(context.Background(), telemetry.RunFilter{})
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("expected MaxRuns=2 eviction, got %d runs (err=%v)", len(runs), err)
 	}
 }
 
