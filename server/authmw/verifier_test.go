@@ -95,17 +95,20 @@ func TestAuthenticator_HMACFailClosedWhenJWKSConfigured(t *testing.T) {
 		t.Fatalf("expected HS256 token to be rejected by default when JWKS is configured")
 	}
 
-	// Explicit DisableHMACWhenJWKS overrides AllowHMACWhenJWKS=true.
-	overrideAuth := NewAuthenticator(Config{
-		JWKS:                jwks,
-		JWTSecret:           secret,
-		Issuer:              "https://issuer.example",
-		Audience:            "service-a",
-		AllowHMACWhenJWKS:   true,
-		DisableHMACWhenJWKS: true,
+	// Explicit opt-in via AllowHMACWhenJWKS=true permits HS256 alongside JWKS.
+	optInAuth := NewAuthenticator(Config{
+		JWKS:              jwks,
+		JWTSecret:         secret,
+		Issuer:            "https://issuer.example",
+		Audience:          "service-a",
+		AllowHMACWhenJWKS: true,
 	})
-	defer overrideAuth.Close()
-	if _, _, err := overrideAuth.VerifyToken(t.Context(), signed); err == nil {
-		t.Fatalf("expected DisableHMACWhenJWKS=true to override AllowHMACWhenJWKS=true")
+	defer optInAuth.Close()
+	claims, _, err := optInAuth.VerifyToken(t.Context(), signed)
+	if err != nil {
+		t.Fatalf("expected HS256 token to succeed when AllowHMACWhenJWKS=true, got: %v", err)
+	}
+	if claims == nil || claims.Subject != "usr_1" {
+		t.Fatalf("unexpected claims under AllowHMACWhenJWKS=true: %+v", claims)
 	}
 }
