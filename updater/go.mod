@@ -2,4 +2,4 @@ module github.com/dervgen/solum/updater
 
 go 1.27.4
 
-require github.com/dervgen/solum/core v0.3.0
+require github.com/dervgen/solum/core v0.6.0

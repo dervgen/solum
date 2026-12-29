@@ -1,5 +1,5 @@
 // Package revocation provides a fail-closed Redis-backed JWT revocation checker
-// implementing github.com/dervgen/solum/server/authmw.RevocationChecker.
+// implementing github.com/dervgen/solum/core/authcontract.RevocationChecker.
 package revocation
 
 import (
@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dervgen/solum/server/authmw"
+	"github.com/dervgen/solum/core/authcontract"
 	goredis "github.com/redis/go-redis/v9"
 )
 
@@ -31,11 +31,11 @@ const (
 //
 // Returns nil when rdb is nil so callers can treat revocation as optional in
 // single-node/in-memory development setups.
-func NewRedisRevocationChecker(rdb goredis.Cmdable) authmw.RevocationChecker {
+func NewRedisRevocationChecker(rdb goredis.Cmdable) authcontract.RevocationChecker {
 	if rdb == nil {
 		return nil
 	}
-	return authmw.RevocationCheckFunc(func(ctx context.Context, tokenSHA256 string, subject string, issuedAt time.Time) (bool, error) {
+	return authcontract.RevocationCheckFunc(func(ctx context.Context, tokenSHA256 string, subject string, issuedAt time.Time) (bool, error) {
 		if tokenSHA256 != "" {
 			exists, err := rdb.Exists(ctx, tokenBlacklistKeyPrefix+tokenSHA256).Result()
 			if err != nil {

@@ -24,6 +24,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/dervgen/solum/core/authcontract"
 	"github.com/dervgen/solum/core/netguard"
 	"github.com/dervgen/solum/server/authmw"
 )
@@ -41,7 +42,7 @@ var (
 	// ErrInvalidConfig indicates missing or malformed OIDC client configuration.
 	ErrInvalidConfig = errors.New("oidcsso: invalid configuration")
 	// ErrInvalidState indicates a missing, expired, or already-consumed OAuth state parameter.
-	ErrInvalidState = errors.New("oidcsso: invalid or expired state")
+	ErrInvalidState = authcontract.ErrInvalidState
 	// ErrTokenExchange indicates failure exchanging an authorization code or refreshing tokens.
 	ErrTokenExchange = errors.New("oidcsso: token exchange failed")
 	// ErrIDTokenInvalid indicates failed signature, issuer, audience, expiry, or nonce validation.
