@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+
+	solumerrors "github.com/dervgen/solum/core/errors"
 )
 
 func TestNormalizeAndValidateBasePath(t *testing.T) {
@@ -70,5 +72,47 @@ func TestWriteJSONAndErrorCodeForStatus(t *testing.T) {
 	}
 	if got := ErrorCodeForStatus(http.StatusConflict); got != "conflict" {
 		t.Fatalf("ErrorCodeForStatus(409) = %q, want conflict", got)
+	}
+}
+
+func TestWriteErrorEnvelope(t *testing.T) {
+	cases := []struct {
+		name     string
+		msg      string
+		wantCode solumerrors.ErrorCode
+		status   int
+	}{
+		{name: "bad request", status: http.StatusBadRequest, msg: "invalid payload", wantCode: solumerrors.ECBadRequest},
+		{name: "unauthorized", status: http.StatusUnauthorized, msg: "missing token", wantCode: solumerrors.ECUnauthorized},
+		{name: "forbidden", status: http.StatusForbidden, msg: "access denied", wantCode: solumerrors.ECForbidden},
+		{name: "not found", status: http.StatusNotFound, msg: "resource missing", wantCode: solumerrors.ECNotFound},
+		{name: "conflict", status: http.StatusConflict, msg: "already exists", wantCode: solumerrors.ECConflict},
+		{name: "body too large", status: http.StatusRequestEntityTooLarge, msg: "payload exceeds limit", wantCode: solumerrors.ECBadRequest},
+		{name: "unsupported media type", status: http.StatusUnsupportedMediaType, msg: "unsupported content type", wantCode: solumerrors.ECBadRequest},
+		{name: "validation failed", status: http.StatusUnprocessableEntity, msg: "invalid field", wantCode: solumerrors.ECValidationFailed},
+		{name: "rate limited", status: http.StatusTooManyRequests, msg: "too many requests", wantCode: solumerrors.ECRateLimitExceeded},
+		{name: "internal error", status: http.StatusInternalServerError, msg: "internal server error", wantCode: solumerrors.ECInternalError},
+		{name: "service unavailable", status: http.StatusServiceUnavailable, msg: "upstream unavailable", wantCode: solumerrors.ECInternalError},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			WriteErrorEnvelope(rec, tc.status, tc.msg)
+
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.status)
+			}
+			if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+			}
+			var env solumerrors.Envelope
+			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+				t.Fatalf("decode error envelope: %v", err)
+			}
+			if env.Error.Code != tc.wantCode || env.Error.Message != tc.msg {
+				t.Fatalf("envelope = %+v, want code=%q msg=%q", env.Error, tc.wantCode, tc.msg)
+			}
+		})
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+
+	solumerrors "github.com/dervgen/solum/core/errors"
 )
 
 // NormalizeBasePath trims whitespace and trailing slashes, collapses duplicate internal slashes,
@@ -105,4 +107,31 @@ func ErrorCodeForStatus(status int) string {
 	default:
 		return "internal_error"
 	}
+}
+
+func solumCodeForStatus(status int) solumerrors.ErrorCode {
+	switch status {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType:
+		return solumerrors.ECBadRequest
+	case http.StatusUnauthorized:
+		return solumerrors.ECUnauthorized
+	case http.StatusForbidden:
+		return solumerrors.ECForbidden
+	case http.StatusNotFound:
+		return solumerrors.ECNotFound
+	case http.StatusConflict:
+		return solumerrors.ECConflict
+	case http.StatusUnprocessableEntity:
+		return solumerrors.ECValidationFailed
+	case http.StatusTooManyRequests:
+		return solumerrors.ECRateLimitExceeded
+	default:
+		return solumerrors.ECInternalError
+	}
+}
+
+// WriteErrorEnvelope writes a unified JSON error envelope via core/errors,
+// mapping standard HTTP error status codes to canonical SOLUM_* error codes.
+func WriteErrorEnvelope(w http.ResponseWriter, status int, msg string) {
+	solumerrors.WriteCodeHTTP(w, status, solumCodeForStatus(status), msg, nil, "")
 }

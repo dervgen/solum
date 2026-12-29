@@ -140,12 +140,73 @@ func TestCheckRedirect_DowngradeAndPivotBlocked(t *testing.T) {
 }
 
 func TestRedactURL(t *testing.T) {
-	got := RedactURL("https://user:secret@s3.example.com/bucket/key?X-Amz-Signature=deadbeef#frag")
-	if strings.Contains(got, "secret") || strings.Contains(got, "deadbeef") || strings.Contains(got, "frag") {
-		t.Fatalf("RedactURL leaked sensitive data: %q", got)
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "empty and whitespace",
+			raw:  "   \t\n  ",
+			want: "",
+		},
+		{
+			name: "presigned URL with userinfo query and fragment",
+			raw:  "  https://user:secret@s3.example.com/bucket/key?X-Amz-Signature=deadbeef#frag  ",
+			want: "https://s3.example.com/bucket/key?<redacted>",
+		},
+		{
+			name: "valid URL without query",
+			raw:  "https://user:secret@s3.example.com/bucket/key#frag",
+			want: "https://s3.example.com/bucket/key",
+		},
+		{
+			name: "valid URL with empty trailing query",
+			raw:  "https://s3.example.com/bucket/key?",
+			want: "https://s3.example.com/bucket/key",
+		},
+		{
+			name: "unparseable URL with userinfo path query and fragment",
+			raw:  "  https://user:pass@host:badport/path?token=secret#frag  ",
+			want: "https://host:badport/path?<redacted>",
+		},
+		{
+			name: "unparseable URL with userinfo no path",
+			raw:  "https://user:pass@host:badport?query=secret#frag",
+			want: "https://host:badport?<redacted>",
+		},
+		{
+			name: "unparseable URL with userinfo and fragment only",
+			raw:  "https://user:pass@host:badport#frag",
+			want: "https://host:badport",
+		},
+		{
+			name: "unparseable URL missing scheme",
+			raw:  "://user:pass@host:badport?query=secret#frag",
+			want: "://host:badport?<redacted>",
+		},
+		{
+			name: "unparseable URL with control character",
+			raw:  "https://user:pass@host/path\x7f?token=secret#frag",
+			want: "https://host/path\x7f?<redacted>",
+		},
+		{
+			name: "unparseable URL without scheme separator",
+			raw:  "1user:pass@host:badport?query=secret#frag",
+			want: "host:badport?<redacted>",
+		},
 	}
-	if got != "https://s3.example.com/bucket/key?<redacted>" {
-		t.Fatalf("unexpected redacted URL: %q", got)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RedactURL(tc.raw)
+			if strings.Contains(got, "secret") || strings.Contains(got, "pass") || strings.Contains(got, "deadbeef") || strings.Contains(got, "frag") {
+				t.Fatalf("RedactURL(%q) leaked sensitive data: %q", tc.raw, got)
+			}
+			if got != tc.want {
+				t.Fatalf("RedactURL(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
 	}
 }
 

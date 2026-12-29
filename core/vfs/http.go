@@ -65,36 +65,7 @@ type HTTP struct {
 // RedactURL strips query strings, fragments, and embedded userinfo from a URL
 // before including it in logs or error chains so presigned credentials never leak.
 func RedactURL(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil {
-		sanitized := trimmed
-		if idx := strings.IndexAny(sanitized, "?#"); idx >= 0 {
-			sanitized = sanitized[:idx]
-		}
-		if schemeIdx := strings.Index(sanitized, "://"); schemeIdx >= 0 {
-			rest := sanitized[schemeIdx+3:]
-			slashIdx := strings.IndexByte(rest, '/')
-			authority := rest
-			tail := ""
-			if slashIdx >= 0 {
-				authority = rest[:slashIdx]
-				tail = rest[slashIdx:]
-			}
-			if atIdx := strings.LastIndexByte(authority, '@'); atIdx >= 0 {
-				sanitized = sanitized[:schemeIdx+3] + authority[atIdx+1:] + tail
-			}
-		}
-		return sanitized
-	}
-	parsed.User = nil
-	parsed.RawQuery = ""
-	parsed.ForceQuery = false
-	parsed.Fragment = ""
-	return parsed.String()
+	return netguard.RedactURL(raw)
 }
 
 func redactTransportErr(err error) error {
