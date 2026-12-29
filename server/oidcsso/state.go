@@ -5,24 +5,18 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/dervgen/solum/core/authcontract"
 )
 
 const defaultStateMaxSize = 16384
 
 // AuthState stores ephemeral PKCE and redirect bindings keyed by OAuth state.
-type AuthState struct {
-	ExpiresAt     time.Time `json:"expires_at"`
-	CodeVerifier  string    `json:"code_verifier"`
-	Nonce         string    `json:"nonce"`
-	RedirectAfter string    `json:"redirect_after"`
-}
+type AuthState = authcontract.AuthState
 
 // StateStore atomically saves and single-use consumes OAuth authorization state.
 // Distributed deployments can use github.com/dervgen/solum/redis/oidcstate.RedisStateStore.
-type StateStore interface {
-	Save(ctx context.Context, state string, record AuthState, ttl time.Duration) error
-	Consume(ctx context.Context, state string) (*AuthState, error)
-}
+type StateStore = authcontract.StateStore
 
 // SessionKVStore abstracts an external key-value store (such as *solum/redis.Client)
 // for server-side BFF session storage so browser cookies remain compact.

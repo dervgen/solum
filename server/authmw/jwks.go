@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dervgen/solum/core/netguard"
@@ -23,6 +24,7 @@ const (
 	defaultEmptyJWKSCooldown   = 500 * time.Millisecond
 	defaultJWKSHTTPTimeout     = 10 * time.Second
 	maxJWKSBodyBytes           = 1 << 20 // 1 MiB
+	maxNegativeKidCacheEntries = 1024
 )
 
 // JWKSOption configures a JWKSCache instance.
@@ -56,6 +58,28 @@ func WithHTTPClient(client *http.Client) JWKSOption {
 	}
 }
 
+// WithMaxStaleAge enables Stale-While-Revalidate degradation bounds on cached
+// JWKS keys. When positive, keys older than RefreshInterval trigger a throttled
+// refresh and remain servable on transient upstream failures until MaxStaleAge
+// elapses, after which GetKey fails closed.
+func WithMaxStaleAge(d time.Duration) JWKSOption {
+	return func(c *JWKSCache) {
+		if d > 0 {
+			c.maxStaleAge = d
+		}
+	}
+}
+
+// WithClock overrides the clock used for cache freshness, MaxStaleAge, and
+// negative-kid TTL checks (defaults to time.Now).
+func WithClock(clock func() time.Time) JWKSOption {
+	return func(c *JWKSCache) {
+		if clock != nil {
+			c.clock = clock
+		}
+	}
+}
+
 // WithSSRFPolicy overrides the default core/netguard SSRF policy applied to the
 // JWKS HTTP client (which defaults to AllowPrivate: true while unconditionally
 // blocking cloud metadata, link-local, multicast, and IPv6 transition ranges).
@@ -74,20 +98,26 @@ func WithSSRFPolicy(policy netguard.Policy) JWKSOption {
 // thundering-herd JWKS fetches when many requests encounter an unknown kid
 // simultaneously.
 type JWKSCache struct {
+	lastFetchAttempt time.Time
+	lastSuccess      time.Time
 	bgCtx            context.Context
 	bgCancel         context.CancelFunc
+	clock            func() time.Time
 	client           *http.Client
 	keys             map[string]*rsa.PublicKey
+	unknownKids      map[string]time.Time
 	stopCh           chan struct{}
-	lastFetchAttempt time.Time
 	refreshGroup     singleflight.Group
 	jwksURL          string
 	refreshInterval  time.Duration
+	maxStaleAge      time.Duration
 	minReloadGap     time.Duration
-	mu               sync.RWMutex
-	fetchMu          sync.Mutex
+	staleServeCount  atomic.Int64
 	wg               sync.WaitGroup
+	mu               sync.RWMutex
 	closeOnce        sync.Once
+	fetchMu          sync.Mutex
+	staleDegraded    atomic.Bool
 }
 
 // NewJWKSCache creates a new JWKSCache for jwksURL, performs a best-effort
@@ -98,7 +128,9 @@ func NewJWKSCache(jwksURL string, opts ...JWKSOption) *JWKSCache {
 	c := &JWKSCache{
 		bgCtx:           bgCtx,
 		bgCancel:        bgCancel,
+		clock:           time.Now,
 		keys:            make(map[string]*rsa.PublicKey),
+		unknownKids:     make(map[string]time.Time),
 		client:          netguard.NewSafeHTTPClient(defaultJWKSHTTPTimeout, netguard.Policy{AllowPrivate: true}),
 		stopCh:          make(chan struct{}),
 		jwksURL:         jwksURL,
@@ -107,6 +139,9 @@ func NewJWKSCache(jwksURL string, opts ...JWKSOption) *JWKSCache {
 	}
 	for _, opt := range opts {
 		opt(c)
+	}
+	if c.maxStaleAge > 0 && c.maxStaleAge < c.refreshInterval {
+		c.maxStaleAge = c.refreshInterval
 	}
 
 	// Best-effort initial fetch; if the identity provider is temporarily
@@ -117,6 +152,24 @@ func NewJWKSCache(jwksURL string, opts ...JWKSOption) *JWKSCache {
 
 	c.wg.Go(c.backgroundLoop)
 	return c
+}
+
+// IsStaleDegraded reports whether the most recent stale-while-revalidate lookup
+// served cached keys due to a transient upstream JWKS failure.
+func (c *JWKSCache) IsStaleDegraded() bool {
+	if c == nil {
+		return false
+	}
+	return c.staleDegraded.Load()
+}
+
+// StaleServeCount returns the cumulative number of key lookups served via
+// stale-while-revalidate degradation.
+func (c *JWKSCache) StaleServeCount() int64 {
+	if c == nil {
+		return 0
+	}
+	return c.staleServeCount.Load()
 }
 
 func (c *JWKSCache) backgroundLoop() {
@@ -148,17 +201,65 @@ func (c *JWKSCache) Close() error {
 
 // GetKey resolves the RSA public key for kid. If kid is missing from the local
 // cache (or the initial fetch failed at boot), GetKey performs a throttled
-// on-demand refresh before returning an error.
+// on-demand refresh before returning an error, consulting a bounded negative-kid
+// cache to prevent unknown-kid amplification. When WithMaxStaleAge is configured,
+// cached keys older than RefreshInterval trigger a throttled refresh and fall
+// back to stale-while-revalidate on transient upstream failures until MaxStaleAge
+// expires.
 func (c *JWKSCache) GetKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	if kid == "" {
 		return nil, fmt.Errorf("missing kid header in RS256 token")
 	}
 
+	now := c.clock()
 	c.mu.RLock()
 	key := c.keys[kid]
+	lastSuccess := c.lastSuccess
+	lastAttempt := c.lastFetchAttempt
+	negAt, negHit := c.unknownKids[kid]
 	c.mu.RUnlock()
+
 	if key != nil {
-		return key, nil
+		if c.maxStaleAge <= 0 {
+			return key, nil
+		}
+		age := now.Sub(lastSuccess)
+		if !lastSuccess.IsZero() && age < c.refreshInterval {
+			return key, nil
+		}
+		withinStale := !lastSuccess.IsZero() && age <= c.maxStaleAge
+		inCooldown := !lastAttempt.IsZero() && c.minReloadGap > 0 && now.Sub(lastAttempt) < c.minReloadGap
+		if withinStale && inCooldown {
+			c.staleDegraded.Store(true)
+			c.staleServeCount.Add(1)
+			return key, nil
+		}
+
+		refErr := c.refreshThrottled(ctx)
+		c.mu.RLock()
+		refreshedKey := c.keys[kid]
+		newLastSuccess := c.lastSuccess
+		c.mu.RUnlock()
+
+		if refErr == nil && !newLastSuccess.Equal(lastSuccess) {
+			if refreshedKey == nil {
+				return nil, fmt.Errorf("unknown JWK kid %q", kid)
+			}
+			return refreshedKey, nil
+		}
+		if refreshedKey != nil && !newLastSuccess.IsZero() && c.clock().Sub(newLastSuccess) <= c.maxStaleAge {
+			c.staleDegraded.Store(true)
+			c.staleServeCount.Add(1)
+			return refreshedKey, nil
+		}
+		if refErr != nil {
+			return nil, fmt.Errorf("jwks cache expired beyond max stale age (%v): %w", c.maxStaleAge, refErr)
+		}
+		return nil, fmt.Errorf("jwks cache expired beyond max stale age (%v)", c.maxStaleAge)
+	}
+
+	if negHit && c.minReloadGap > 0 && now.Sub(negAt) < c.minReloadGap {
+		return nil, fmt.Errorf("unknown JWK kid %q", kid)
 	}
 
 	// Unknown kid or empty cache: attempt a throttled refresh.
@@ -166,9 +267,15 @@ func (c *JWKSCache) GetKey(ctx context.Context, kid string) (*rsa.PublicKey, err
 		return nil, err
 	}
 
-	c.mu.RLock()
+	c.mu.Lock()
 	key = c.keys[kid]
-	c.mu.RUnlock()
+	if key == nil && c.minReloadGap > 0 {
+		if len(c.unknownKids) >= maxNegativeKidCacheEntries {
+			clear(c.unknownKids)
+		}
+		c.unknownKids[kid] = c.clock()
+	}
+	c.mu.Unlock()
 	if key == nil {
 		return nil, fmt.Errorf("unknown JWK kid %q", kid)
 	}
@@ -185,13 +292,14 @@ func (c *JWKSCache) refreshThrottled(_ context.Context) error {
 
 		c.mu.RLock()
 		hasKeys := len(c.keys) > 0
+		lastAttempt := c.lastFetchAttempt
 		c.mu.RUnlock()
 
 		cooldown := c.minReloadGap
 		if !hasKeys && cooldown > defaultEmptyJWKSCooldown {
 			cooldown = defaultEmptyJWKSCooldown
 		}
-		if !c.lastFetchAttempt.IsZero() && time.Since(c.lastFetchAttempt) < cooldown {
+		if !lastAttempt.IsZero() && c.clock().Sub(lastAttempt) < cooldown {
 			return nil, nil
 		}
 		fetchCtx, cancel := context.WithTimeout(c.bgCtx, defaultJWKSHTTPTimeout)
@@ -209,7 +317,9 @@ func (c *JWKSCache) Refresh(ctx context.Context) error {
 }
 
 func (c *JWKSCache) refreshLocked(ctx context.Context) error {
-	c.lastFetchAttempt = time.Now()
+	c.mu.Lock()
+	c.lastFetchAttempt = c.clock()
+	c.mu.Unlock()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.jwksURL, http.NoBody)
 	if err != nil {
@@ -278,8 +388,13 @@ func (c *JWKSCache) refreshLocked(ctx context.Context) error {
 		return fmt.Errorf("jwks response contained no valid RSA signing keys")
 	}
 
+	fetchedAt := c.clock()
 	c.mu.Lock()
 	c.keys = parsed
+	c.lastSuccess = fetchedAt
+	c.lastFetchAttempt = fetchedAt
+	clear(c.unknownKids)
 	c.mu.Unlock()
+	c.staleDegraded.Store(false)
 	return nil
 }

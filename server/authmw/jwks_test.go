@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -483,5 +484,170 @@ func TestJWKSCache_NEG34002_RejectsSub2048BitRSAKey(t *testing.T) {
 	}
 	if _, err := cache.GetKey(t.Context(), "weak-1024"); err == nil {
 		t.Fatal("expected GetKey to reject 1024-bit RSA key")
+	}
+}
+
+func TestJWKSCache_MaxStaleAge_StaleWhileRevalidateAndExpiry(t *testing.T) {
+	key1, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate RSA key: %v", err)
+	}
+
+	var failUpstream atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if failUpstream.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]any{makeJWKSEntry("kid-1", &key1.PublicKey)},
+		})
+	}))
+	defer srv.Close()
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	cache := NewJWKSCache(
+		srv.URL,
+		WithHTTPClient(srv.Client()),
+		WithRefreshInterval(time.Hour), // avoid background ticker racing fake clock
+		WithMaxStaleAge(2*time.Hour),
+		WithMinReloadGap(10*time.Second),
+		WithClock(clock),
+	)
+	defer func() { _ = cache.Close() }()
+
+	if pub, getErr := cache.GetKey(t.Context(), "kid-1"); getErr != nil || pub.N.Cmp(key1.N) != 0 {
+		t.Fatalf("initial fresh GetKey failed: pub=%v err=%v", pub, getErr)
+	}
+	if cache.IsStaleDegraded() || cache.StaleServeCount() != 0 {
+		t.Fatalf("expected non-degraded initial state, got degraded=%v count=%d", cache.IsStaleDegraded(), cache.StaleServeCount())
+	}
+
+	// Upstream starts failing with 503; advance past refreshInterval (1h) but within maxStaleAge (2h).
+	failUpstream.Store(true)
+	advance(75 * time.Minute)
+
+	if pub, getErr := cache.GetKey(t.Context(), "kid-1"); getErr != nil || pub.N.Cmp(key1.N) != 0 {
+		t.Fatalf("expected SWR fallback within MaxStaleAge, got pub=%v err=%v", pub, getErr)
+	}
+	if !cache.IsStaleDegraded() || cache.StaleServeCount() < 1 {
+		t.Fatalf("expected degraded SWR telemetry, got degraded=%v count=%d", cache.IsStaleDegraded(), cache.StaleServeCount())
+	}
+
+	// Immediate second lookup within MinReloadGap uses lock-free SWR fast path.
+	if pub, getErr := cache.GetKey(t.Context(), "kid-1"); getErr != nil || pub.N.Cmp(key1.N) != 0 {
+		t.Fatalf("expected cooldown SWR fallback, got pub=%v err=%v", pub, getErr)
+	}
+	if cache.StaleServeCount() < 2 {
+		t.Fatalf("expected StaleServeCount >= 2, got %d", cache.StaleServeCount())
+	}
+
+	// Advance past MaxStaleAge (2h total); GetKey MUST fail closed.
+	advance(60 * time.Minute)
+	if pub, getErr := cache.GetKey(t.Context(), "kid-1"); getErr == nil || pub != nil {
+		t.Fatalf("expected fail-closed after MaxStaleAge expiry, got pub=%v err=%v", pub, getErr)
+	}
+
+	// Recover upstream; Refresh restores fresh state.
+	failUpstream.Store(false)
+	if refErr := cache.Refresh(t.Context()); refErr != nil {
+		t.Fatalf("recovery Refresh failed: %v", refErr)
+	}
+	if cache.IsStaleDegraded() {
+		t.Fatal("expected IsStaleDegraded=false after recovery Refresh")
+	}
+	if pub, getErr := cache.GetKey(t.Context(), "kid-1"); getErr != nil || pub.N.Cmp(key1.N) != 0 {
+		t.Fatalf("expected recovered GetKey to succeed, got pub=%v err=%v", pub, getErr)
+	}
+}
+
+func TestJWKSCache_NegativeKidCacheThrottledAndBounded(t *testing.T) {
+	key1, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate RSA key: %v", err)
+	}
+
+	var fetchCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fetchCount.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]any{makeJWKSEntry("kid-1", &key1.PublicKey)},
+		})
+	}))
+	defer srv.Close()
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+
+	cache := NewJWKSCache(
+		srv.URL,
+		WithHTTPClient(srv.Client()),
+		WithRefreshInterval(time.Hour),
+		WithMinReloadGap(30*time.Second),
+		WithClock(clock),
+	)
+	defer func() { _ = cache.Close() }()
+
+	// Advance past initial cooldown so first unknown kid triggers one refresh.
+	clockMu.Lock()
+	now = now.Add(time.Minute)
+	clockMu.Unlock()
+
+	before := fetchCount.Load()
+	if _, getErr := cache.GetKey(t.Context(), "unknown-1"); getErr == nil {
+		t.Fatal("expected error for unknown-1")
+	}
+	afterFirst := fetchCount.Load()
+	if afterFirst != before+1 {
+		t.Fatalf("expected 1 refresh for first unknown kid, got %d", afterFirst-before)
+	}
+
+	// Repeated unknown-1 within MinReloadGap must hit negative cache without refetching.
+	if _, getErr := cache.GetKey(t.Context(), "unknown-1"); getErr == nil {
+		t.Fatal("expected error for cached unknown-1")
+	}
+	if fetchCount.Load() != afterFirst {
+		t.Fatalf("expected negative-kid cache hit without refetch, fetches=%d", fetchCount.Load())
+	}
+
+	// Flood > maxNegativeKidCacheEntries distinct unknown kids: cache remains bounded.
+	for i := range maxNegativeKidCacheEntries + 64 {
+		_, _ = cache.GetKey(t.Context(), fmt.Sprintf("flood-kid-%d", i))
+	}
+	cache.mu.RLock()
+	negSize := len(cache.unknownKids)
+	cache.mu.RUnlock()
+	if negSize > maxNegativeKidCacheEntries {
+		t.Fatalf("negative-kid cache exceeded bound: %d > %d", negSize, maxNegativeKidCacheEntries)
+	}
+
+	// Successful Refresh clears negative-kid cache.
+	if refErr := cache.Refresh(t.Context()); refErr != nil {
+		t.Fatalf("Refresh failed: %v", refErr)
+	}
+	cache.mu.RLock()
+	negSize = len(cache.unknownKids)
+	cache.mu.RUnlock()
+	if negSize != 0 {
+		t.Fatalf("expected negative-kid cache cleared after Refresh, got %d entries", negSize)
 	}
 }

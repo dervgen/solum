@@ -4,6 +4,7 @@
 - **Strict CRP Multi-Module Isolation**:
   - `core/go.mod`, `hdr/go.mod`, and `telemetry/go.mod` MUST have **0** `require` dependencies (Go stdlib only; `go list -m all` emits only the module itself).
   - `updater/go.mod` may ONLY require `github.com/dervgen/solum/core` (0 third-party dependencies).
+  - `redis/go.mod` MUST NEVER import `github.com/dervgen/solum/server` or `github.com/golang-jwt/jwt/v5` (use `github.com/dervgen/solum/core/authcontract` for shared auth/state interfaces).
   - `server/go.mod` MUST NEVER import `gin-gonic/gin`, `pion/webrtc`, `go-ruleguard`, `pgx`, `go-redis`, `google.golang.org/grpc`, or OTLP gRPC.
   - `mcp/go.mod` MUST NEVER import `gin-gonic/gin`, `pion/webrtc`, or `go-ruleguard`.
   - `sandbox/go.mod` MUST NEVER import Docker/Moby (`github.com/moby/`, `github.com/docker/`).

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dervgen/solum/core/httpmw"
+	solumtrace "github.com/dervgen/solum/core/trace"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
@@ -217,5 +218,52 @@ func TestTraceContextHandler_ClonesRecordAndInjectsRequestID(t *testing.T) {
 	}
 	if !strings.Contains(out, span.SpanContext().TraceID().String()) {
 		t.Fatalf("expected trace_id in JSON log, got: %s", out)
+	}
+}
+
+func TestWithTraceContext_CoreTraceFallbackAndOTelPrecedence(t *testing.T) {
+	var buf bytes.Buffer
+	logger := New(WithOutput(&buf), WithTraceContext())
+
+	// 1. When no OTel span is present, core/trace supplies trace_id, span_id, and request_id.
+	coreCtx := solumtrace.ContextWithTrace(context.Background(), solumtrace.Context{
+		TraceID:   "0123456789abcdef0123456789abcdef",
+		SpanID:    "0123456789abcdef",
+		RequestID: "req_core_fallback_1",
+	})
+	logger.InfoContext(coreCtx, "core-trace-only")
+
+	var rec map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
+		t.Fatalf("decode JSON log: %v", err)
+	}
+	if rec["trace_id"] != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("expected core/trace trace_id, got %v", rec["trace_id"])
+	}
+	if rec["span_id"] != "0123456789abcdef" {
+		t.Fatalf("expected core/trace span_id, got %v", rec["span_id"])
+	}
+	if rec["request_id"] != "req_core_fallback_1" {
+		t.Fatalf("expected core/trace request_id, got %v", rec["request_id"])
+	}
+
+	// 2. When an active OTel span is present alongside core/trace, OTel takes precedence.
+	buf.Reset()
+	tp := sdktrace.NewTracerProvider()
+	defer func() { _ = tp.Shutdown(context.Background()) }()
+	otelCtx, span := tp.Tracer("test").Start(coreCtx, "otel-op")
+	defer span.End()
+
+	logger.InfoContext(otelCtx, "otel-over-core")
+
+	rec = nil
+	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
+		t.Fatalf("decode JSON log: %v", err)
+	}
+	if rec["trace_id"] != span.SpanContext().TraceID().String() {
+		t.Fatalf("expected OTel trace_id %s, got %v", span.SpanContext().TraceID().String(), rec["trace_id"])
+	}
+	if rec["span_id"] != span.SpanContext().SpanID().String() {
+		t.Fatalf("expected OTel span_id %s, got %v", span.SpanContext().SpanID().String(), rec["span_id"])
 	}
 }

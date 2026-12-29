@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/solum/core/authcontract"
 	solumerrors "github.com/dervgen/solum/core/errors"
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -33,17 +34,10 @@ const (
 var ErrOrgAccessDenied = errors.New("organization access denied")
 
 // RevocationChecker checks whether a structurally valid token has been revoked.
-type RevocationChecker interface {
-	IsRevoked(ctx context.Context, tokenSHA256, subject string, issuedAt time.Time) (bool, error)
-}
+type RevocationChecker = authcontract.RevocationChecker
 
 // RevocationCheckFunc adapts a function to RevocationChecker.
-type RevocationCheckFunc func(ctx context.Context, tokenSHA256, subject string, issuedAt time.Time) (bool, error)
-
-// IsRevoked calls f.
-func (f RevocationCheckFunc) IsRevoked(ctx context.Context, tokenSHA256, subject string, issuedAt time.Time) (bool, error) {
-	return f(ctx, tokenSHA256, subject, issuedAt)
-}
+type RevocationCheckFunc = authcontract.RevocationCheckFunc
 
 // Config configures JWT/JWKS authentication.
 type Config struct {

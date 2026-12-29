@@ -11,6 +11,7 @@ import (
 
 	"github.com/dervgen/solum/core/httpmw"
 	"github.com/dervgen/solum/core/redact"
+	solumtrace "github.com/dervgen/solum/core/trace"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -74,7 +75,8 @@ func WithSource() Option {
 }
 
 // WithTraceContext enables automatic injection of trace_id and span_id
-// attributes from the OpenTelemetry span in the context into every log record.
+// attributes from the OpenTelemetry span (or zero-dependency core/trace
+// fallback) in the context into every log record.
 func WithTraceContext() Option {
 	return func(c *Config) {
 		c.TraceContext = true
@@ -142,19 +144,42 @@ func (h *traceContextHandler) Handle(ctx context.Context, r slog.Record) error {
 	if ctx == nil {
 		return h.inner.Handle(ctx, r)
 	}
-	spanCtx := trace.SpanFromContext(ctx).SpanContext()
+	span := trace.SpanFromContext(ctx)
+	spanCtx := span.SpanContext()
+	var traceID, spanID string
+	if span.IsRecording() || spanCtx.HasTraceID() || spanCtx.HasSpanID() {
+		if spanCtx.HasTraceID() {
+			traceID = spanCtx.TraceID().String()
+		}
+		if spanCtx.HasSpanID() {
+			spanID = spanCtx.SpanID().String()
+		}
+	}
 	reqID := httpmw.RequestIDFromContext(ctx)
-	if !spanCtx.HasTraceID() && !spanCtx.HasSpanID() && reqID == "" {
+	if traceID == "" || spanID == "" || reqID == "" {
+		if tc, ok := solumtrace.FromContext(ctx); ok {
+			if traceID == "" {
+				traceID = tc.TraceID
+			}
+			if spanID == "" {
+				spanID = tc.SpanID
+			}
+			if reqID == "" {
+				reqID = tc.RequestID
+			}
+		}
+	}
+	if traceID == "" && spanID == "" && reqID == "" {
 		return h.inner.Handle(ctx, r)
 	}
 
 	// Clone before adding attributes so shared slog.Record instances are never mutated.
 	cloned := r.Clone()
-	if spanCtx.HasTraceID() {
-		cloned.AddAttrs(slog.String("trace_id", spanCtx.TraceID().String()))
+	if traceID != "" {
+		cloned.AddAttrs(slog.String("trace_id", traceID))
 	}
-	if spanCtx.HasSpanID() {
-		cloned.AddAttrs(slog.String("span_id", spanCtx.SpanID().String()))
+	if spanID != "" {
+		cloned.AddAttrs(slog.String("span_id", spanID))
 	}
 	if reqID != "" {
 		cloned.AddAttrs(slog.String("request_id", reqID))
