@@ -464,14 +464,39 @@ func RedactURL(raw string) string {
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		if idx := strings.IndexAny(trimmed, "?#"); idx >= 0 {
-			return trimmed[:idx] + "?<redacted>"
+		sanitized := trimmed
+		hasQuery := false
+		if idx := strings.IndexAny(sanitized, "?#"); idx >= 0 {
+			hasQuery = sanitized[idx] == '?'
+			sanitized = sanitized[:idx]
 		}
-		return trimmed
+		if schemeIdx := strings.Index(sanitized, "://"); schemeIdx >= 0 {
+			rest := sanitized[schemeIdx+3:]
+			slashIdx := strings.IndexByte(rest, '/')
+			authority := rest
+			tail := ""
+			if slashIdx >= 0 {
+				authority = rest[:slashIdx]
+				tail = rest[slashIdx:]
+			}
+			if atIdx := strings.LastIndexByte(authority, '@'); atIdx >= 0 {
+				sanitized = sanitized[:schemeIdx+3] + authority[atIdx+1:] + tail
+			}
+		} else if atIdx := strings.LastIndexByte(sanitized, '@'); atIdx >= 0 {
+			slashIdx := strings.IndexByte(sanitized, '/')
+			if slashIdx < 0 || atIdx < slashIdx {
+				sanitized = sanitized[atIdx+1:]
+			}
+		}
+		if hasQuery {
+			sanitized += "?<redacted>"
+		}
+		return sanitized
 	}
 	u.User = nil
 	hasQuery := u.RawQuery != ""
 	u.RawQuery = ""
+	u.ForceQuery = false
 	u.Fragment = ""
 	out := u.String()
 	if hasQuery {

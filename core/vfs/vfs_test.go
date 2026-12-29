@@ -353,3 +353,23 @@ func TestHTTPFS_NEG36907_DefaultClientBlocksMetadataSSRF(t *testing.T) {
 		t.Fatalf("Open redirect to metadata expected netguard.ErrBlocked, got %v", err)
 	}
 }
+
+func TestRedactURL_DelegatesToNetguard(t *testing.T) {
+	inputs := []string{
+		"",
+		"  https://user:secret@s3.example.com/bucket/key?X-Amz-Signature=deadbeef#frag  ",
+		"https://user:pass@host:badport/path?token=secret#frag",
+		"://user:pass@host:badport?query=secret#frag",
+		"1user:pass@host:badport?query=secret#frag",
+	}
+	for _, raw := range inputs {
+		got := RedactURL(raw)
+		want := netguard.RedactURL(raw)
+		if got != want {
+			t.Fatalf("vfs.RedactURL(%q) = %q, want netguard.RedactURL %q", raw, got, want)
+		}
+		if strings.Contains(got, "secret") || strings.Contains(got, "pass") || strings.Contains(got, "deadbeef") {
+			t.Fatalf("vfs.RedactURL(%q) leaked credentials: %q", raw, got)
+		}
+	}
+}
