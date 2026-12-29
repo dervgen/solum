@@ -1,0 +1,839 @@
+{
+  "schema_version": "1.0.0",
+  "contract_id": "DERVGEN-RFC-0169-RESOURCE-URI-GOLDEN-VECTORS",
+  "rfc_id": "0169",
+  "valid_cases": [
+    {
+      "id": "V01_gdrive_default_compat",
+      "input": "gdrive://dervgen/work/ryan/seg_0001.mp4",
+      "ast": {
+        "scheme": "gdrive",
+        "profile": "",
+        "container": "",
+        "path": "dervgen/work/ryan/seg_0001.mp4",
+        "revision": "",
+        "query": {},
+        "fragment": ""
+      },
+      "canonical": "gdrive://dervgen/work/ryan/seg_0001.mp4",
+      "parent": "gdrive://dervgen/work/ryan",
+      "basename": "seg_0001.mp4",
+      "redacted": "gdrive://dervgen/work/ryan/seg_0001.mp4"
+    },
+    {
+      "id": "V02_gdrive_personal_profile",
+      "input": "gdrive://@chromylei/dervgen/tmp/rf167_bench/frame_0001.exr",
+      "ast": {
+        "scheme": "gdrive",
+        "profile": "chromylei",
+        "container": "",
+        "path": "dervgen/tmp/rf167_bench/frame_0001.exr",
+        "revision": "",
+        "query": {},
+        "fragment": ""
+      },
+      "canonical": "gdrive://@chromylei/dervgen/tmp/rf167_bench/frame_0001.exr",
+      "parent": "gdrive://@chromylei/dervgen/tmp/rf167_bench",
+      "basename": "frame_0001.exr",
+      "redacted": "gdrive://@chromylei/dervgen/tmp/rf167_bench/frame_0001.exr"
+    },
+    {
+      "id": "V03_gdrive_legacy_alias_at_compat",
+      "input": "gdrive://models_ro@dervgen/data/models/wan21.safetensors",
+      "ast": {
+        "scheme": "gdrive",
+        "profile": "models_ro",
+        "container": "",
+        "path": "dervgen/data/models/wan21.safetensors",
+        "revision": "",
+        "query": {},
+        "fragment": ""
+      },
+      "canonical": "gdrive://@models_ro/dervgen/data/models/wan21.safetensors",
+      "parent": "gdrive://@models_ro/dervgen/data/models",
+      "basename": "wan21.safetensors",
+      "redacted": "gdrive://@models_ro/dervgen/data/models/wan21.safetensors"
+    },
+    {
+      "id": "V04_s3_default_bucket_compat",
+      "input": "s3://render-artifacts/proj1/0001.exr",
+      "ast": {
+        "scheme": "s3",
+        "profile": "",
+        "container": "render-artifacts",
+        "path": "proj1/0001.exr",
+        "revision": "",
+        "query": {},
+        "fragment": ""
+      },
+      "canonical": "s3://render-artifacts/proj1/0001.exr",
+      "parent": "s3://render-artifacts/proj1",
+      "basename": "0001.exr",
+      "redacted": "s3://render-artifacts/proj1/0001.exr"
+    },
+    {
+      "id": "V05_s3_bce_bj_profile_vdb_grid",
+      "input": "s3://@bce-bj/vfx-data/smoke.vdb#/grids/temperature",
+      "ast": {
+        "scheme": "s3",
+        "profile": "bce-bj",
+        "container": "vfx-data",
+        "path": "smoke.vdb",
+        "revision": "",
+        "query": {},
+        "fragment": "/grids/temperature"
+      },
+      "canonical": "s3://@bce-bj/vfx-data/smoke.vdb#/grids/temperature",
+      "parent": "s3://@bce-bj/vfx-data",
+      "basename": "smoke.vdb",
+      "redacted": "s3://@bce-bj/vfx-data/smoke.vdb#/grids/temperature"
+    },
+    {
+      "id": "V06_s3_aliyun_bj_prod_aov_selector",
+      "input": "s3://@aliyun-bj-prod/renders/shot01/0042.exr?aov=beauty,depth&colorspace=acescg",
+      "ast": {
+        "scheme": "s3",
+        "profile": "aliyun-bj-prod",
+        "container": "renders",
+        "path": "shot01/0042.exr",
+        "revision": "",
+        "query": {
+          "aov": "beauty,depth",
+          "colorspace": "acescg"
+        },
+        "fragment": ""
+      },
+      "canonical": "s3://@aliyun-bj-prod/renders/shot01/0042.exr?aov=beauty,depth&colorspace=acescg",
+      "parent": "s3://@aliyun-bj-prod/renders/shot01",
+      "basename": "0042.exr",
+      "redacted": "s3://@aliyun-bj-prod/renders/shot01/0042.exr?aov=beauty,depth&colorspace=acescg"
+    },
+    {
+      "id": "V07_s3_archive_entry_fragment",
+      "input": "s3://@minio-serv2/packs/sponza.tar.zst#/textures/brick_albedo.exr",
+      "ast": {
+        "scheme": "s3",
+        "profile": "minio-serv2",
+        "container": "packs",
+        "path": "sponza.tar.zst",
+        "revision": "",
+        "query": {},
+        "fragment": "/textures/brick_albedo.exr"
+      },
+      "canonical": "s3://@minio-serv2/packs/sponza.tar.zst#/textures/brick_albedo.exr",
+      "parent": "s3://@minio-serv2/packs",
+      "basename": "sponza.tar.zst",
+      "redacted": "s3://@minio-serv2/packs/sponza.tar.zst#/textures/brick_albedo.exr"
+    },
+    {
+      "id": "V08_vault_compat_logical_path",
+      "input": "vault://meshes/col.glb",
+      "ast": {
+        "scheme": "vault",
+        "profile": "",
+        "container": "",
+        "path": "meshes/col.glb",
+        "revision": "",
+        "query": {},
+        "fragment": ""
+      },
+      "canonical": "vault://meshes/col.glb",
+      "parent": "vault://meshes",
+      "basename": "col.glb",
+      "redacted": "vault://meshes/col.glb"
+    },
+    {
+      "id": "V09_vault_revision_pinning",
+      "input": "vault://assets/hero_mech@v3",
+      "ast": {
+        "scheme": "vault",
+        "profile": "",
+        "container": "",
+        "path": "assets/hero_mech",
+        "revision": "v3",
+        "query": {},
+        "fragment": ""
+      },
+      "canonical": "vault://assets/hero_mech@v3",
+      "parent": "vault://assets",
+      "basename": "hero_mech",
+      "redacted": "vault://assets/hero_mech@v3"
+    },
+    {
+      "id": "V10_vault_profile_rev_selectors_sorted_and_submesh",
+      "input": "VAULT://@prod/assets/hero_mech@v3?res=2k&lod=1&format=ktx2#/meshes/left_arm",
+      "ast": {
+        "scheme": "vault",
+        "profile": "prod",
+        "container": "",
+        "path": "assets/hero_mech",
+        "revision": "v3",
+        "query": {
+          "format": "ktx2",
+          "lod": "1",
+          "res": "2k"
+        },
+        "fragment": "/meshes/left_arm"
+      },
+      "canonical": "vault://@prod/assets/hero_mech@v3?format=ktx2&lod=1&res=2k#/meshes/left_arm",
+      "parent": "vault://@prod/assets",
+      "basename": "hero_mech",
+      "redacted": "vault://@prod/assets/hero_mech@v3?format=ktx2&lod=1&res=2k#/meshes/left_arm"
+    },
+    {
+      "id": "V11_vault_sha256_revision_variant_axis_texture",
+      "input": "vault://@studio-us/assets/pbr_wall@sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855?variant.weather=rain&res=4k#/textures/normal",
+      "ast": {
+        "scheme": "vault",
+        "profile": "studio-us",
+        "container": "",
+        "path": "assets/pbr_wall",
+        "revision": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "query": {
+          "res": "4k",
+          "variant.weather": "rain"
+        },
+        "fragment": "/textures/normal"
+      },
+      "canonical": "vault://@studio-us/assets/pbr_wall@sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855?res=4k&variant.weather=rain#/textures/normal",
+      "parent": "vault://@studio-us/assets",
+      "basename": "pbr_wall",
+      "redacted": "vault://@studio-us/assets/pbr_wall@sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855?res=4k&variant.weather=rain#/textures/normal"
+    },
+    {
+      "id": "V12_smb_profile_share",
+      "input": "smb://@nas-bj/render-share/shot01/0001.exr",
+      "ast": {
+        "scheme": "smb",
+        "profile": "nas-bj",
+        "container": "render-share",
+        "path": "shot01/0001.exr",
+        "revision": "",
+        "query": {},
+        "fragment": ""
+      },
+      "canonical": "smb://@nas-bj/render-share/shot01/0001.exr",
+      "parent": "smb://@nas-bj/render-share/shot01",
+      "basename": "0001.exr",
+      "redacted": "smb://@nas-bj/render-share/shot01/0001.exr"
+    },
+    {
+      "id": "V13_file_abs_posix",
+      "input": "file:///data/scenes/bunny.obj",
+      "ast": {
+        "scheme": "file",
+        "profile": "",
+        "container": "",
+        "path": "/data/scenes/bunny.obj",
+        "revision": "",
+        "query": {},
+        "fragment": ""
+      },
+      "canonical": "file:///data/scenes/bunny.obj",
+      "parent": "file:///data/scenes",
+      "basename": "bunny.obj",
+      "redacted": "file:///data/scenes/bunny.obj"
+    },
+    {
+      "id": "V14_file_localhost_normalized",
+      "input": "file://localhost/data/scenes/bunny.obj",
+      "ast": {
+        "scheme": "file",
+        "profile": "",
+        "container": "",
+        "path": "/data/scenes/bunny.obj",
+        "revision": "",
+        "query": {},
+        "fragment": ""
+      },
+      "canonical": "file:///data/scenes/bunny.obj",
+      "parent": "file:///data/scenes",
+      "basename": "bunny.obj",
+      "redacted": "file:///data/scenes/bunny.obj"
+    },
+    {
+      "id": "V15_https_presigned_redaction",
+      "input": "https://cdn.dervgen.com/renders/frame.exr?X-Amz-Signature=deadbeef&X-Amz-Credential=AKIA123&part=1",
+      "ast": {
+        "scheme": "https",
+        "profile": "",
+        "container": "cdn.dervgen.com",
+        "path": "renders/frame.exr",
+        "revision": "",
+        "query": {
+          "X-Amz-Credential": "AKIA123",
+          "X-Amz-Signature": "deadbeef",
+          "part": "1"
+        },
+        "fragment": ""
+      },
+      "canonical": "https://cdn.dervgen.com/renders/frame.exr?X-Amz-Signature=deadbeef&X-Amz-Credential=AKIA123&part=1",
+      "parent": "https://cdn.dervgen.com/renders",
+      "basename": "frame.exr",
+      "redacted": "https://cdn.dervgen.com/renders/frame.exr?X-Amz-Signature=REDACTED&X-Amz-Credential=REDACTED&part=1"
+    },
+    {
+      "id": "V16_assets_engine_lod_material",
+      "input": "assets://characters/knight.glb?lod=2#/materials/armor_steel",
+      "ast": {
+        "scheme": "assets",
+        "profile": "",
+        "container": "",
+        "path": "characters/knight.glb",
+        "revision": "",
+        "query": {
+          "lod": "2"
+        },
+        "fragment": "/materials/armor_steel"
+      },
+      "canonical": "assets://characters/knight.glb?lod=2#/materials/armor_steel",
+      "parent": "assets://characters",
+      "basename": "knight.glb",
+      "redacted": "assets://characters/knight.glb?lod=2#/materials/armor_steel"
+    },
+    {
+      "id": "V17_engine_builtin_white_tex",
+      "input": "engine://textures/white",
+      "ast": {
+        "scheme": "engine",
+        "profile": "",
+        "container": "",
+        "path": "textures/white",
+        "revision": "",
+        "query": {},
+        "fragment": ""
+      },
+      "canonical": "engine://textures/white",
+      "parent": "engine://textures",
+      "basename": "white",
+      "redacted": "engine://textures/white"
+    },
+    {
+      "id": "V18_cas_sha256",
+      "input": "cas://sha256/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "ast": {
+        "scheme": "cas",
+        "profile": "",
+        "container": "",
+        "path": "sha256/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "revision": "",
+        "query": {},
+        "fragment": ""
+      },
+      "canonical": "cas://sha256/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "parent": "cas://sha256",
+      "basename": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "redacted": "cas://sha256/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "V19_mem_store",
+      "input": "mem://bench/frame_0001.exr",
+      "ast": {
+        "scheme": "mem",
+        "profile": "",
+        "container": "",
+        "path": "bench/frame_0001.exr",
+        "revision": "",
+        "query": {},
+        "fragment": ""
+      },
+      "canonical": "mem://bench/frame_0001.exr",
+      "parent": "mem://bench",
+      "basename": "frame_0001.exr",
+      "redacted": "mem://bench/frame_0001.exr"
+    },
+    {
+      "id": "V20_s3_usd_prim_fragment",
+      "input": "s3://@aws-usw2/scenes/city.usd#/prims/World/Tower_01",
+      "ast": {
+        "scheme": "s3",
+        "profile": "aws-usw2",
+        "container": "scenes",
+        "path": "city.usd",
+        "revision": "",
+        "query": {},
+        "fragment": "/prims/World/Tower_01"
+      },
+      "canonical": "s3://@aws-usw2/scenes/city.usd#/prims/World/Tower_01",
+      "parent": "s3://@aws-usw2/scenes",
+      "basename": "city.usd",
+      "redacted": "s3://@aws-usw2/scenes/city.usd#/prims/World/Tower_01"
+    },
+    {
+      "id": "V21_s3_r2_profile_rev_multi_selectors",
+      "input": "s3://@cf-r2-eu/assets/chair.glb@v7?channel=normal,roughness&lod=0&res=1k",
+      "ast": {
+        "scheme": "s3",
+        "profile": "cf-r2-eu",
+        "container": "assets",
+        "path": "chair.glb",
+        "revision": "v7",
+        "query": {
+          "channel": "normal,roughness",
+          "lod": "0",
+          "res": "1k"
+        },
+        "fragment": ""
+      },
+      "canonical": "s3://@cf-r2-eu/assets/chair.glb@v7?channel=normal,roughness&lod=0&res=1k",
+      "parent": "s3://@cf-r2-eu/assets",
+      "basename": "chair.glb",
+      "redacted": "s3://@cf-r2-eu/assets/chair.glb@v7?channel=normal,roughness&lod=0&res=1k"
+    },
+    {
+      "id": "V22_s3_minio_dots_in_filename_aov",
+      "input": "s3://@minio-serv2/render-out/Shot.01/frame.0001.exr?aov=beauty,diffuse_dir",
+      "ast": {
+        "scheme": "s3",
+        "profile": "minio-serv2",
+        "container": "render-out",
+        "path": "Shot.01/frame.0001.exr",
+        "revision": "",
+        "query": {
+          "aov": "beauty,diffuse_dir"
+        },
+        "fragment": ""
+      },
+      "canonical": "s3://@minio-serv2/render-out/Shot.01/frame.0001.exr?aov=beauty,diffuse_dir",
+      "parent": "s3://@minio-serv2/render-out/Shot.01",
+      "basename": "frame.0001.exr",
+      "redacted": "s3://@minio-serv2/render-out/Shot.01/frame.0001.exr?aov=beauty,diffuse_dir"
+    },
+    {
+      "id": "V23_vault_nested_archive_and_usd_prim",
+      "input": "vault://@prod-eu/packs/env.tar.zst@v2?format=asir#/prims/World/Sky/Dome",
+      "ast": {
+        "scheme": "vault",
+        "profile": "prod-eu",
+        "container": "",
+        "path": "packs/env.tar.zst",
+        "revision": "v2",
+        "query": {
+          "format": "asir"
+        },
+        "fragment": "/prims/World/Sky/Dome"
+      },
+      "canonical": "vault://@prod-eu/packs/env.tar.zst@v2?format=asir#/prims/World/Sky/Dome",
+      "parent": "vault://@prod-eu/packs",
+      "basename": "env.tar.zst",
+      "redacted": "vault://@prod-eu/packs/env.tar.zst@v2?format=asir#/prims/World/Sky/Dome"
+    },
+    {
+      "id": "V24_http_loopback_port_passthrough_raw_query",
+      "input": "http://127.0.0.1:8083/api/v1/assets?z=1&a=2&token=abc123",
+      "ast": {
+        "scheme": "http",
+        "profile": "",
+        "container": "127.0.0.1:8083",
+        "path": "api/v1/assets",
+        "revision": "",
+        "query": {
+          "a": "2",
+          "token": "abc123",
+          "z": "1"
+        },
+        "fragment": ""
+      },
+      "canonical": "http://127.0.0.1:8083/api/v1/assets?z=1&a=2&token=abc123",
+      "parent": "http://127.0.0.1:8083/api/v1",
+      "basename": "assets",
+      "redacted": "http://127.0.0.1:8083/api/v1/assets?z=1&a=2&token=REDACTED"
+    },
+    {
+      "id": "V25_https_goog_sig_redaction_and_fragment",
+      "input": "https://storage.googleapis.com/b/f.exr?X-Goog-Signature=sig999&X-Goog-Credential=cred999&part=3#/meshes/body",
+      "ast": {
+        "scheme": "https",
+        "profile": "",
+        "container": "storage.googleapis.com",
+        "path": "b/f.exr",
+        "revision": "",
+        "query": {
+          "X-Goog-Credential": "cred999",
+          "X-Goog-Signature": "sig999",
+          "part": "3"
+        },
+        "fragment": "/meshes/body"
+      },
+      "canonical": "https://storage.googleapis.com/b/f.exr?X-Goog-Signature=sig999&X-Goog-Credential=cred999&part=3#/meshes/body",
+      "parent": "https://storage.googleapis.com/b",
+      "basename": "f.exr",
+      "redacted": "https://storage.googleapis.com/b/f.exr?X-Goog-Signature=REDACTED&X-Goog-Credential=REDACTED&part=3#/meshes/body"
+    },
+    {
+      "id": "V26_opfs_local_asset_selector",
+      "input": "opfs://workspace/cache/scene.asir?res=512#/textures/albedo",
+      "ast": {
+        "scheme": "opfs",
+        "profile": "",
+        "container": "",
+        "path": "workspace/cache/scene.asir",
+        "revision": "",
+        "query": {
+          "res": "512"
+        },
+        "fragment": "/textures/albedo"
+      },
+      "canonical": "opfs://workspace/cache/scene.asir?res=512#/textures/albedo",
+      "parent": "opfs://workspace/cache",
+      "basename": "scene.asir",
+      "redacted": "opfs://workspace/cache/scene.asir?res=512#/textures/albedo"
+    },
+    {
+      "id": "V27_idb_draft_variant_selector",
+      "input": "idb://drafts/shot02/layout.json?variant=night",
+      "ast": {
+        "scheme": "idb",
+        "profile": "",
+        "container": "",
+        "path": "drafts/shot02/layout.json",
+        "revision": "",
+        "query": {
+          "variant": "night"
+        },
+        "fragment": ""
+      },
+      "canonical": "idb://drafts/shot02/layout.json?variant=night",
+      "parent": "idb://drafts/shot02",
+      "basename": "layout.json",
+      "redacted": "idb://drafts/shot02/layout.json?variant=night"
+    },
+    {
+      "id": "V28_assets_revision_sha256_pin",
+      "input": "assets://props/crate.glb@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "ast": {
+        "scheme": "assets",
+        "profile": "",
+        "container": "",
+        "path": "props/crate.glb",
+        "revision": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "query": {},
+        "fragment": ""
+      },
+      "canonical": "assets://props/crate.glb@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "parent": "assets://props",
+      "basename": "crate.glb",
+      "redacted": "assets://props/crate.glb@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    {
+      "id": "V29_file_archive_animation_fragment",
+      "input": "file:///opt/scenes/pack.zip#/animations/walk_cycle",
+      "ast": {
+        "scheme": "file",
+        "profile": "",
+        "container": "",
+        "path": "/opt/scenes/pack.zip",
+        "revision": "",
+        "query": {},
+        "fragment": "/animations/walk_cycle"
+      },
+      "canonical": "file:///opt/scenes/pack.zip#/animations/walk_cycle",
+      "parent": "file:///opt/scenes",
+      "basename": "pack.zip",
+      "redacted": "file:///opt/scenes/pack.zip#/animations/walk_cycle"
+    },
+    {
+      "id": "V30_s3_profile_digits_underscore_vdb_grid",
+      "input": "s3://@acct_01-cn/my-bucket/dir/item.vdb?colorspace=linear#/grids/density",
+      "ast": {
+        "scheme": "s3",
+        "profile": "acct_01-cn",
+        "container": "my-bucket",
+        "path": "dir/item.vdb",
+        "revision": "",
+        "query": {
+          "colorspace": "linear"
+        },
+        "fragment": "/grids/density"
+      },
+      "canonical": "s3://@acct_01-cn/my-bucket/dir/item.vdb?colorspace=linear#/grids/density",
+      "parent": "s3://@acct_01-cn/my-bucket/dir",
+      "basename": "item.vdb",
+      "redacted": "s3://@acct_01-cn/my-bucket/dir/item.vdb?colorspace=linear#/grids/density"
+    },
+    {
+      "id": "V31_https_s3_sigv4_presigned_encoded_slash",
+      "input": "https://minio.internal:9000/vfx-data/shot01.exr?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261228%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=deadbeef99",
+      "ast": {
+        "scheme": "https",
+        "profile": "",
+        "container": "minio.internal:9000",
+        "path": "vfx-data/shot01.exr",
+        "revision": "",
+        "query": {
+          "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
+          "X-Amz-Credential": "AKIAIOSFODNN7EXAMPLE%2F20261228%2Fus-east-1%2Fs3%2Faws4_request",
+          "X-Amz-Signature": "deadbeef99"
+        },
+        "fragment": ""
+      },
+      "canonical": "https://minio.internal:9000/vfx-data/shot01.exr?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261228%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=deadbeef99",
+      "parent": "https://minio.internal:9000/vfx-data",
+      "basename": "shot01.exr",
+      "redacted": "https://minio.internal:9000/vfx-data/shot01.exr?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=REDACTED&X-Amz-Signature=REDACTED"
+    },
+    {
+      "id": "V32_https_gcs_v4_presigned_and_valueless_flag",
+      "input": "https://storage.googleapis.com/vfx-bucket/scene.vdb?uploads&X-Goog-Credential=sa%40proj.iam%2F20261228%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Signature=cafebabe",
+      "ast": {
+        "scheme": "https",
+        "profile": "",
+        "container": "storage.googleapis.com",
+        "path": "vfx-bucket/scene.vdb",
+        "revision": "",
+        "query": {
+          "X-Goog-Credential": "sa%40proj.iam%2F20261228%2Fauto%2Fstorage%2Fgoog4_request",
+          "X-Goog-Signature": "cafebabe",
+          "uploads": ""
+        },
+        "fragment": ""
+      },
+      "canonical": "https://storage.googleapis.com/vfx-bucket/scene.vdb?uploads&X-Goog-Credential=sa%40proj.iam%2F20261228%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Signature=cafebabe",
+      "parent": "https://storage.googleapis.com/vfx-bucket",
+      "basename": "scene.vdb",
+      "redacted": "https://storage.googleapis.com/vfx-bucket/scene.vdb?uploads&X-Goog-Credential=REDACTED&X-Goog-Signature=REDACTED"
+    }
+  ],
+  "invalid_cases": [
+    {
+      "id": "N01_empty_uri",
+      "input": "",
+      "error_code": "INVALID_URI",
+      "invariant": "INV-0169-01"
+    },
+    {
+      "id": "N02_missing_scheme",
+      "input": "/etc/passwd",
+      "error_code": "UNSUPPORTED_SCHEME",
+      "invariant": "INV-0169-01"
+    },
+    {
+      "id": "N03_vendor_scheme_amazons3",
+      "input": "amazons3://render-out/frame.exr",
+      "error_code": "UNSUPPORTED_SCHEME",
+      "invariant": "NEG-0169-05"
+    },
+    {
+      "id": "N04_vendor_region_scheme_bce_bj_s3",
+      "input": "bce-bj-s3://vfx-data/smoke.vdb",
+      "error_code": "UNSUPPORTED_SCHEME",
+      "invariant": "NEG-0169-05"
+    },
+    {
+      "id": "N05_vendor_scheme_aliyuns3",
+      "input": "aliyuns3://renders/a.exr",
+      "error_code": "UNSUPPORTED_SCHEME",
+      "invariant": "NEG-0169-05"
+    },
+    {
+      "id": "N06_embedded_password_gdrive",
+      "input": "gdrive://archive_a:supersecret@dervgen/work/seg.mp4",
+      "error_code": "EMBEDDED_CREDENTIALS",
+      "invariant": "NEG-0169-01"
+    },
+    {
+      "id": "N07_embedded_colon_secret_profile",
+      "input": "gdrive://:secret@archive_a/dervgen/work/seg.mp4",
+      "error_code": "EMBEDDED_CREDENTIALS",
+      "invariant": "NEG-0169-01"
+    },
+    {
+      "id": "N08_embedded_password_s3",
+      "input": "s3://ak:sk@render-out/frame.exr",
+      "error_code": "EMBEDDED_CREDENTIALS",
+      "invariant": "NEG-0169-01"
+    },
+    {
+      "id": "N09_email_in_profile",
+      "input": "gdrive://@user.name@gmail.com/dervgen/a.exr",
+      "error_code": "INVALID_PROFILE",
+      "invariant": "NEG-0169-01"
+    },
+    {
+      "id": "N10_dot_in_profile",
+      "input": "s3://@bad.profile/bucket/a.exr",
+      "error_code": "INVALID_PROFILE",
+      "invariant": "NEG-0169-01"
+    },
+    {
+      "id": "N11_uppercase_in_profile",
+      "input": "s3://@ProdProfile/bucket/a.exr",
+      "error_code": "INVALID_PROFILE",
+      "invariant": "NEG-0169-01"
+    },
+    {
+      "id": "N12_empty_profile",
+      "input": "s3://@/bucket/a.exr",
+      "error_code": "INVALID_PROFILE",
+      "invariant": "NEG-0169-01"
+    },
+    {
+      "id": "N13_profile_not_allowed_on_file",
+      "input": "file://@local/data/a.exr",
+      "error_code": "PROFILE_NOT_ALLOWED",
+      "invariant": "DEC-0169-03"
+    },
+    {
+      "id": "N14_profile_not_allowed_on_https",
+      "input": "https://@prod/cdn.dervgen.com/a.exr",
+      "error_code": "PROFILE_NOT_ALLOWED",
+      "invariant": "DEC-0169-03"
+    },
+    {
+      "id": "N15_path_traversal_dotdot",
+      "input": "gdrive://@chromylei/dervgen/../secret/file.exr",
+      "error_code": "PATH_TRAVERSAL",
+      "invariant": "NEG-0169-03"
+    },
+    {
+      "id": "N16_path_backslash",
+      "input": "s3://@bce-bj/bucket/a\\b.exr",
+      "error_code": "PATH_TRAVERSAL",
+      "invariant": "NEG-0169-03"
+    },
+    {
+      "id": "N17_fragment_traversal_dotdot",
+      "input": "s3://@bce-bj/packs/sponza.tar.zst#/textures/../../etc/passwd",
+      "error_code": "PATH_TRAVERSAL",
+      "invariant": "NEG-0169-03"
+    },
+    {
+      "id": "N18_fragment_missing_leading_slash",
+      "input": "vault://assets/hero_mech#meshes/body",
+      "error_code": "INVALID_FRAGMENT",
+      "invariant": "DEC-0169-04"
+    },
+    {
+      "id": "N19_encoded_traversal_percent2e",
+      "input": "vault://assets/%2e%2e/secret",
+      "error_code": "ENCODED_TRAVERSAL",
+      "invariant": "NEG-0169-03"
+    },
+    {
+      "id": "N20_double_encoded_traversal_percent252e",
+      "input": "s3://@bce-bj/bucket/%252e%252e/secret",
+      "error_code": "ENCODED_TRAVERSAL",
+      "invariant": "NEG-0169-03"
+    },
+    {
+      "id": "N21_control_char_nul",
+      "input": "gdrive://@chromylei/dervgen/a\u0000b.exr",
+      "error_code": "CONTROL_CHAR",
+      "invariant": "NEG-0169-03"
+    },
+    {
+      "id": "N22_control_char_newline",
+      "input": "s3://@bce-bj/bucket/a\nb.exr",
+      "error_code": "CONTROL_CHAR",
+      "invariant": "NEG-0169-03"
+    },
+    {
+      "id": "N23_uri_sql_expression_lt",
+      "input": "vault://assets/hero_mech?lod<2",
+      "error_code": "INVALID_SELECTOR",
+      "invariant": "NEG-0169-06"
+    },
+    {
+      "id": "N24_uri_sql_boolean_or",
+      "input": "vault://assets/hero_mech?lod=1||lod=2",
+      "error_code": "INVALID_SELECTOR",
+      "invariant": "NEG-0169-06"
+    },
+    {
+      "id": "N25_empty_selector_key",
+      "input": "vault://assets/hero_mech?=1",
+      "error_code": "INVALID_SELECTOR",
+      "invariant": "NEG-0169-06"
+    },
+    {
+      "id": "N26_s3_missing_bucket",
+      "input": "s3://@bce-bj/",
+      "error_code": "MISSING_CONTAINER",
+      "invariant": "DEC-0169-02"
+    },
+    {
+      "id": "N27_file_remote_host_rejected",
+      "input": "file://192.168.1.10/share/a.exr",
+      "error_code": "INVALID_CONTAINER",
+      "invariant": "DEC-0169-02"
+    },
+    {
+      "id": "N28_rclone_scheme_rejected",
+      "input": "rclone://gdrive:dervgen/a.exr",
+      "error_code": "UNSUPPORTED_SCHEME",
+      "invariant": "NEG-0169-05"
+    },
+    {
+      "id": "N29_vendor_scheme_r2_s3",
+      "input": "r2-s3://bucket/a.exr",
+      "error_code": "UNSUPPORTED_SCHEME",
+      "invariant": "NEG-0169-05"
+    },
+    {
+      "id": "N30_vendor_scheme_minio_s3",
+      "input": "minio-s3://bucket/a.exr",
+      "error_code": "UNSUPPORTED_SCHEME",
+      "invariant": "NEG-0169-05"
+    },
+    {
+      "id": "N31_vendor_scheme_aliyun_oss_s3",
+      "input": "aliyun-oss-s3://bucket/a.exr",
+      "error_code": "UNSUPPORTED_SCHEME",
+      "invariant": "NEG-0169-05"
+    },
+    {
+      "id": "N32_profile_not_allowed_on_assets",
+      "input": "assets://@prod/props/a.glb",
+      "error_code": "PROFILE_NOT_ALLOWED",
+      "invariant": "DEC-0169-03"
+    },
+    {
+      "id": "N33_empty_revision_suffix",
+      "input": "vault://assets/hero_mech@",
+      "error_code": "INVALID_URI",
+      "invariant": "DEC-0169-02"
+    },
+    {
+      "id": "N34_encoded_slash_in_fragment",
+      "input": "vault://assets/pack.zip#/textures/..%2fsecret.exr",
+      "error_code": "ENCODED_TRAVERSAL",
+      "invariant": "NEG-0169-03"
+    },
+    {
+      "id": "N35_missing_share_on_smb",
+      "input": "smb://@nas-bj/",
+      "error_code": "MISSING_CONTAINER",
+      "invariant": "DEC-0169-02"
+    },
+    {
+      "id": "N36_invalid_selector_value_space",
+      "input": "vault://assets/hero_mech?lod=bad value",
+      "error_code": "INVALID_SELECTOR",
+      "invariant": "NEG-0169-06"
+    },
+    {
+      "id": "N37_profile_prefix_embedded_credentials",
+      "input": "s3://@prod/user:secret@bucket/obj.exr",
+      "error_code": "EMBEDDED_CREDENTIALS",
+      "invariant": "NEG-0169-01"
+    },
+    {
+      "id": "N38_triple_encoded_traversal",
+      "input": "vault://assets/%25252e%25252e/secret.usd",
+      "error_code": "ENCODED_TRAVERSAL",
+      "invariant": "NEG-0169-03"
+    },
+    {
+      "id": "N39_no_slash_userinfo_authority",
+      "input": "s3://user@bucket",
+      "error_code": "EMBEDDED_CREDENTIALS",
+      "invariant": "NEG-0169-01"
+    },
+    {
+      "id": "N40_encoded_traversal_in_non_passthrough_query",
+      "input": "vault://assets/hero_mech?variant=..%2fsecret",
+      "error_code": "ENCODED_TRAVERSAL",
+      "invariant": "NEG-0169-03"
+    }
+  ]
+}
