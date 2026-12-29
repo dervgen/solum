@@ -20,10 +20,10 @@ type slogHandler struct {
 // the provided Client. Labels are attached to every pushed stream. Optional
 // slog.HandlerOptions control minimum level and attribute processing.
 //
-// Panics if client is nil.
+// Returns slog.DiscardHandler if client is nil.
 func NewSlogHandler(client *Client, labels map[string]string, opts ...slog.HandlerOptions) slog.Handler {
 	if client == nil {
-		panic("loki: NewSlogHandler called with nil client")
+		return slog.DiscardHandler
 	}
 	// Defensive copy of labels to prevent caller mutation.
 	labelsCopy := make(map[string]string, len(labels))

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dervgen/solum/core/netguard"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -105,15 +106,7 @@ func NewJWKSKeyProvider(cfg JWKSProviderConfig) *JWKSKeyProvider {
 	}
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		transport := &http.Transport{
-			MaxIdleConns:        16,
-			MaxIdleConnsPerHost: 8,
-			IdleConnTimeout:     60 * time.Second,
-		}
-		httpClient = &http.Client{
-			Timeout:   DefaultJWKSHTTPTimeout,
-			Transport: transport,
-		}
+		httpClient = netguard.NewSafeHTTPClient(DefaultJWKSHTTPTimeout, netguard.Policy{AllowPrivate: true})
 	}
 	return &JWKSKeyProvider{
 		clock:              clock,

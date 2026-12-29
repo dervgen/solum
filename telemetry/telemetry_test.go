@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -278,7 +279,10 @@ func TestSSEStreamDelivery(t *testing.T) {
 
 func TestSSETenantIsolationAndDeleteRun(t *testing.T) {
 	store := telemetry.NewMemoryStore(telemetry.MemoryStoreOptions{MaxRuns: 4})
-	h := telemetry.NewHandler(store, telemetry.HandlerOptions{HeartbeatInterval: 200 * time.Millisecond})
+	h := telemetry.NewHandler(store, telemetry.HandlerOptions{
+		HeartbeatInterval: 200 * time.Millisecond,
+		TrustHeaderScope:  true,
+	})
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 
@@ -352,13 +356,15 @@ func TestSSETenantIsolationAndDeleteRun(t *testing.T) {
 	getJSON(t, srv.URL+"/runs/shared-id", "tenant-a", "proj-1", http.StatusNotFound, nil)
 }
 
-func TestGzipIngestDervgenCompatHistogramAndSteplessLTTB(t *testing.T) {
+func TestGzipIngestCustomAttrPrefixHistogramAndSteplessLTTB(t *testing.T) {
 	store := telemetry.NewMemoryStore(telemetry.MemoryStoreOptions{MaxRuns: 2})
-	h := telemetry.NewHandler(store, telemetry.HandlerOptions{})
+	h := telemetry.NewHandler(store, telemetry.HandlerOptions{
+		CustomAttrPrefix: "acme",
+	})
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 
-	// Ingest gzip-compressed OTLP metrics at /v1/metrics alias with dervgen.run_id, Histogram, and step-less points
+	// Ingest gzip-compressed OTLP metrics at /v1/metrics alias with custom prefix acme.run_id, Histogram, and step-less points
 	sumVal := 42.0
 	minVal := 1.0
 	maxVal := 10.0
@@ -373,7 +379,7 @@ func TestGzipIngestDervgenCompatHistogramAndSteplessLTTB(t *testing.T) {
 		ResourceMetrics: []telemetry.OTLPResourceMetrics{{
 			Resource: telemetry.OTLPResource{
 				Attributes: []telemetry.OTLPKeyValue{
-					{Key: "dervgen.run_id", Value: telemetry.OTLPAnyValue{StringValue: "synapse-run-9"}},
+					{Key: "acme.run_id", Value: telemetry.OTLPAnyValue{StringValue: "synapse-run-9"}},
 					{Key: "service.name", Value: telemetry.OTLPAnyValue{StringValue: "synapse-bench"}},
 					{Key: "tags", Value: telemetry.OTLPAnyValue{ArrayValue: &telemetry.OTLPArrayValue{
 						Values: []telemetry.OTLPAnyValue{{StringValue: "gpu"}, {StringValue: "fp16"}},
@@ -424,21 +430,21 @@ func TestGzipIngestDervgenCompatHistogramAndSteplessLTTB(t *testing.T) {
 		t.Fatalf("expected 200 on gzip /v1/metrics, got %d", resp.StatusCode)
 	}
 
-	// Also ingest log with dervgen.resource_uri via /v1/logs
+	// Also ingest log with custom prefix acme.resource_uri via /v1/logs
 	logsReq := telemetry.OTLPLogsRequest{
 		ResourceLogs: []telemetry.OTLPResourceLogs{{
 			Resource: telemetry.OTLPResource{
 				Attributes: []telemetry.OTLPKeyValue{
-					{Key: "dervgen.run_id", Value: telemetry.OTLPAnyValue{StringValue: "synapse-run-9"}},
+					{Key: "acme.run_id", Value: telemetry.OTLPAnyValue{StringValue: "synapse-run-9"}},
 				},
 			},
 			ScopeLogs: []telemetry.OTLPScopeLogs{{
 				LogRecords: []telemetry.OTLPLogRecord{{
 					Body: telemetry.OTLPAnyValue{StringValue: "artifact exported"},
 					Attributes: []telemetry.OTLPKeyValue{
-						{Key: "dervgen.resource_uri", Value: telemetry.OTLPAnyValue{StringValue: "file:///tmp/preview.png"}},
-						{Key: "dervgen.width", Value: telemetry.OTLPAnyValue{IntValue: "512"}},
-						{Key: "dervgen.height", Value: telemetry.OTLPAnyValue{IntValue: "512"}},
+						{Key: "acme.resource_uri", Value: telemetry.OTLPAnyValue{StringValue: "file:///tmp/preview.png"}},
+						{Key: "acme.width", Value: telemetry.OTLPAnyValue{IntValue: "512"}},
+						{Key: "acme.height", Value: telemetry.OTLPAnyValue{IntValue: "512"}},
 					},
 				}},
 			}},
@@ -467,7 +473,7 @@ func TestGzipIngestDervgenCompatHistogramAndSteplessLTTB(t *testing.T) {
 	}
 	getJSON(t, srv.URL+"/runs/synapse-run-9/artifacts", "", "", http.StatusOK, &artsResp)
 	if len(artsResp.Artifacts) != 1 || artsResp.Artifacts[0].URI != "file:///tmp/preview.png" || artsResp.Artifacts[0].Width != 512 {
-		t.Fatalf("expected dervgen.resource_uri artifact extraction, got %+v", artsResp.Artifacts)
+		t.Fatalf("expected custom prefixed resource_uri artifact extraction, got %+v", artsResp.Artifacts)
 	}
 
 	// Verify MaxRuns=2 eviction
@@ -495,11 +501,21 @@ func TestProtobuf415PartialSuccessArtifactTagAndSSEResync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("POST protobuf: %v", err)
 	}
-	var pbErr map[string]string
+	var pbErr struct {
+		Error struct {
+			Code         string `json:"code"`
+			Message      string `json:"message"`
+			AgentFixHint string `json:"agent_fix_hint"`
+		} `json:"error"`
+	}
 	_ = json.NewDecoder(pbResp.Body).Decode(&pbErr)
 	_ = pbResp.Body.Close()
-	if pbResp.StatusCode != http.StatusUnsupportedMediaType || !strings.Contains(pbErr["error"], "OTEL_EXPORTER_OTLP_PROTOCOL=http/json") {
-		t.Fatalf("expected 415 with protocol hint, got status=%d body=%+v", pbResp.StatusCode, pbErr)
+	if pbResp.StatusCode != http.StatusUnsupportedMediaType ||
+		pbResp.Header.Get("X-Content-Type-Options") != "nosniff" ||
+		pbErr.Error.Code != "TELEMETRY_UNSUPPORTED_MEDIA_TYPE" ||
+		!strings.Contains(pbErr.Error.Message, "OTEL_EXPORTER_OTLP_PROTOCOL=http/json") {
+		t.Fatalf("expected 415 nested envelope with protocol hint and nosniff, got status=%d hdr=%q body=%+v",
+			pbResp.StatusCode, pbResp.Header.Get("X-Content-Type-Options"), pbErr)
 	}
 
 	// 2. IMPL-P1-04: Empty data point reports partialSuccess.rejectedDataPoints
@@ -631,5 +647,108 @@ func getJSON(t *testing.T, url, tenantID, projectID string, wantStatus int, out 
 		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 			t.Fatalf("decode %s: %v", url, err)
 		}
+	}
+}
+
+type failingTelemetryStore struct {
+	telemetry.Store
+	err error
+}
+
+func (f failingTelemetryStore) UpsertRun(context.Context, telemetry.Run) error { return f.err }
+
+func (f failingTelemetryStore) GetRun(context.Context, string, string, string) (telemetry.Run, error) {
+	return telemetry.Run{}, f.err
+}
+
+func (f failingTelemetryStore) DeleteRun(context.Context, string, string, string) error {
+	return f.err
+}
+
+func (f failingTelemetryStore) ListRuns(context.Context, telemetry.RunFilter) ([]telemetry.Run, error) {
+	return nil, f.err
+}
+
+func (f failingTelemetryStore) GetRunConfigs(context.Context, string, string, string) (map[string]string, error) {
+	return nil, f.err
+}
+
+func (f failingTelemetryStore) QueryScalars(context.Context, telemetry.ScalarQuery) (map[string][]telemetry.ScalarPoint, error) {
+	return nil, f.err
+}
+
+func (f failingTelemetryStore) QuerySpans(context.Context, string, string, string, string) ([]telemetry.SpanRecord, error) {
+	return nil, f.err
+}
+
+func (f failingTelemetryStore) QueryLogs(context.Context, string, string, string, string) ([]telemetry.LogRecord, error) {
+	return nil, f.err
+}
+
+func (f failingTelemetryStore) QueryArtifacts(context.Context, string, string, string) ([]telemetry.ArtifactRecord, error) {
+	return nil, f.err
+}
+
+func TestHandler_NEG36907_500RedactionNestedEnvelopeAndUntrustedTenantHeaders(t *testing.T) {
+	type errEnv struct {
+		Error struct {
+			Code         string `json:"code"`
+			Message      string `json:"message"`
+			AgentFixHint string `json:"agent_fix_hint"`
+		} `json:"error"`
+	}
+
+	// 1. Failing store must redact internal error messages across all 500 responses.
+	secretStore := failingTelemetryStore{err: errors.New("wal disk path /secret/tenant/db.wal password=supersecret")}
+	hFail := telemetry.NewHandler(secretStore, telemetry.HandlerOptions{})
+
+	for _, path := range []string{"/runs", "/runs/r1", "/runs/r1/scalars", "/runs/r1/traces", "/runs/r1/logs", "/runs/r1/artifacts", "/runs/r1/configs"} {
+		rec := httptest.NewRecorder()
+		hFail.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, http.NoBody))
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("GET %s: expected 500, got %d", path, rec.Code)
+		}
+		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("GET %s: expected nosniff, got %q", path, got)
+		}
+		if strings.Contains(rec.Body.String(), "supersecret") || strings.Contains(rec.Body.String(), "/secret/") {
+			t.Fatalf("GET %s: 500 leaked internal details: %s", path, rec.Body.String())
+		}
+		var env errEnv
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("GET %s: decode error envelope: %v body=%s", path, err, rec.Body.String())
+		}
+		if env.Error.Code != "TELEMETRY_INTERNAL_ERROR" || env.Error.Message != "internal server error" {
+			t.Fatalf("GET %s: unexpected 500 envelope: %+v", path, env)
+		}
+	}
+
+	// 2. Default handler (no TenantResolver, TrustHeaderScope=false) must reject spoofed X-Tenant-ID fail-closed.
+	store := telemetry.NewMemoryStore(telemetry.MemoryStoreOptions{})
+	hDefault := telemetry.NewHandler(store, telemetry.HandlerOptions{})
+
+	reqSpoof := httptest.NewRequest(http.MethodGet, "/runs", http.NoBody)
+	reqSpoof.Header.Set("X-Tenant-ID", "spoofed-tenant")
+	recSpoof := httptest.NewRecorder()
+	hDefault.ServeHTTP(recSpoof, reqSpoof)
+	if recSpoof.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for spoofed X-Tenant-ID, got %d body=%s", recSpoof.Code, recSpoof.Body.String())
+	}
+	if got := recSpoof.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("expected nosniff on 403, got %q", got)
+	}
+	var env403 errEnv
+	if err := json.Unmarshal(recSpoof.Body.Bytes(), &env403); err != nil {
+		t.Fatalf("decode 403 envelope: %v body=%s", err, recSpoof.Body.String())
+	}
+	if env403.Error.Code != "TELEMETRY_FORBIDDEN" || env403.Error.Message == "" {
+		t.Fatalf("unexpected 403 envelope: %+v", env403)
+	}
+
+	// Single-tenant request without tenant headers succeeds on default handler.
+	recSingle := httptest.NewRecorder()
+	hDefault.ServeHTTP(recSingle, httptest.NewRequest(http.MethodGet, "/runs", http.NoBody))
+	if recSingle.Code != http.StatusOK {
+		t.Fatalf("expected 200 for single-tenant request without headers, got %d", recSingle.Code)
 	}
 }

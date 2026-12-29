@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dervgen/solum/core/netguard"
 )
 
 const (
@@ -23,15 +26,34 @@ const (
 	mimeOctetStream              = "application/octet-stream"
 )
 
-// newDefaultStreamingHTTPClient builds an HTTP client with bounded response-header wait
-// and no whole-body Timeout so multi-GB streaming reads/uploads rely on caller ctx deadlines.
+// newDefaultStreamingHTTPClient builds an HTTP client with bounded response-header wait,
+// no whole-body Timeout so multi-GB streaming reads/uploads rely on caller ctx deadlines,
+// and netguard dial/redirect enforcement to block cloud metadata SSRF while permitting
+// private/loopback storage endpoints.
 func newDefaultStreamingHTTPClient() *http.Client {
+	policy := netguard.Policy{AllowPrivate: true}
+	var tr *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok {
-		tr := base.Clone()
-		tr.ResponseHeaderTimeout = defaultResponseHeaderTimeout
-		return &http.Client{Transport: tr}
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          32,
+			IdleConnTimeout:       60 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: 1 * time.Second,
+		}
 	}
-	return &http.Client{}
+	tr.Proxy = nil
+	tr.ResponseHeaderTimeout = defaultResponseHeaderTimeout
+	tr.DialContext = netguard.SafeDialContext(&net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}, policy)
+	return &http.Client{
+		Transport:     tr,
+		CheckRedirect: netguard.CheckRedirect(policy),
+	}
 }
 
 // HTTP implements FS against a base HTTP(S) endpoint using GET/PUT/HEAD/DELETE.

@@ -22,35 +22,42 @@ const (
 	DefaultMaxPoints = 2000
 	// DefaultRunID is used when an OTLP resource omits service/run identifiers.
 	DefaultRunID = "default"
+	// DefaultAttrPrefix is the neutral default namespace prefix for custom OTLP
+	// attributes (e.g. "telemetry.run_id", "telemetry.step") when callers do not
+	// configure HandlerOptions.CustomAttrPrefix or IngestOptions.CustomAttrPrefix.
+	DefaultAttrPrefix = "telemetry"
 	// EventKindResync is emitted over SSE when a slow subscriber drops buffered incremental events.
 	EventKindResync = "resync"
 
-	attrRunID              = "run_id"
-	attrDervgenRunID       = "dervgen.run_id"
-	attrStep               = "step"
-	attrDervgenStep        = "dervgen.step"
-	attrTag                = "tag"
-	attrArtifactTag        = "artifact.tag"
-	attrDervgenTag         = "dervgen.tag"
-	attrProjectID          = "project_id"
-	attrDervgenProjectID   = "dervgen.project_id"
-	attrTenantID           = "tenant_id"
-	attrDervgenTenantID    = "dervgen.tenant_id"
-	attrService            = "service.name"
-	attrArtifact           = "artifact.uri"
-	attrResource           = "resource_uri"
-	attrDervgenResourceURI = "dervgen.resource_uri"
-	attrMediaType          = "artifact.media_type"
-	attrDervgenMediaType   = "dervgen.media_type"
-	attrColorspace         = "artifact.colorspace"
-	attrDervgenColorspace  = "dervgen.colorspace"
-	attrWidth              = "artifact.width"
-	attrDervgenWidth       = "dervgen.width"
-	attrHeight             = "artifact.height"
-	attrDervgenHeight      = "dervgen.height"
-	attrChannels           = "artifact.channels"
-	attrDervgenChannels    = "dervgen.channels"
+	attrRunID        = "run_id"
+	attrStep         = "step"
+	attrTag          = "tag"
+	attrArtifactTag  = "artifact.tag"
+	attrProjectID    = "project_id"
+	attrTenantID     = "tenant_id"
+	attrService      = "service.name"
+	attrArtifact     = "artifact.uri"
+	attrResource     = "resource_uri"
+	attrMediaType    = "artifact.media_type"
+	attrColorspace   = "artifact.colorspace"
+	attrWidth        = "artifact.width"
+	attrHeight       = "artifact.height"
+	attrChannels     = "artifact.channels"
+	suffixMediaType  = "media_type"
+	suffixColorspace = "colorspace"
+	suffixWidth      = "width"
+	suffixHeight     = "height"
+	suffixChannels   = "channels"
 )
+
+// IngestOptions configures OTLP attribute normalization during ingestion.
+type IngestOptions struct {
+	// CustomAttrPrefix is an optional dot-separated attribute namespace prefix
+	// (e.g. "acme") consulted alongside standard OTLP attributes
+	// ("<prefix>.run_id", "<prefix>.step", "<prefix>.resource_uri", etc.).
+	// Defaults to DefaultAttrPrefix ("telemetry") when empty.
+	CustomAttrPrefix string
+}
 
 // ErrRunNotFound is returned when a requested run does not exist or is outside the caller's tenant scope.
 var ErrRunNotFound = errors.New("telemetry: run not found")

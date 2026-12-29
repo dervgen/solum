@@ -28,6 +28,8 @@ const (
 	ECRateLimitExceeded ErrorCode = "SOLUM_RATE_LIMIT_EXCEEDED"
 	ECFeatureDisabled   ErrorCode = "SOLUM_FEATURE_DISABLED"
 	ECValidationFailed  ErrorCode = "SOLUM_VALIDATION_FAILED"
+
+	defaultInternalErrorMessage = "internal server error"
 )
 
 // AppError is a structured application error that maps to an HTTP status code
@@ -186,7 +188,42 @@ func WithRespondHint(hint string) RespondOption {
 
 // LocaleLookup is an optional hook used by HTTP/Gin error responders to localize
 // structured error messages by ErrorCode and request locale.
+// Prefer constructing a Responder with NewResponder for isolated, dependency-injected localization.
 var LocaleLookup func(code ErrorCode, locale string) (string, bool)
+
+// Responder writes unified JSON error envelopes using an injected locale lookup
+// function without mutating package-level global state.
+type Responder struct {
+	localeLookup func(code ErrorCode, locale string) (string, bool)
+}
+
+// NewResponder constructs an isolated HTTP error Responder with an optional
+// localeLookup function.
+func NewResponder(localeLookup func(code ErrorCode, locale string) (string, bool)) *Responder {
+	return &Responder{localeLookup: localeLookup}
+}
+
+// WriteHTTP writes err as a unified JSON envelope, applying the Responder's
+// localeLookup for locale when configured. Non-AppError values are sanitized as
+// 500 SOLUM_INTERNAL_ERROR.
+func (r *Responder) WriteHTTP(w http.ResponseWriter, locale string, err error) {
+	if appErr, ok := AsAppError(err); ok {
+		r.WriteCodeHTTP(w, locale, appErr.HTTPStatus(), appErr.ResolvedErrorCode(), appErr.Message, appErr.Details, appErr.AgentFixHint)
+		return
+	}
+	r.WriteCodeHTTP(w, locale, http.StatusInternalServerError, ECInternalError, defaultInternalErrorMessage, nil, "")
+}
+
+// WriteCodeHTTP writes an explicit status, structured error code, and message as
+// JSON, overriding message via the Responder's localeLookup when available.
+func (r *Responder) WriteCodeHTTP(w http.ResponseWriter, locale string, httpStatus int, code ErrorCode, message string, details any, fixHint string) {
+	if r != nil && r.localeLookup != nil {
+		if localized, ok := r.localeLookup(code, locale); ok && localized != "" {
+			message = localized
+		}
+	}
+	WriteCodeHTTP(w, httpStatus, code, message, details, fixHint)
+}
 
 // WriteHTTP writes an error as a unified JSON envelope to a standard http.ResponseWriter.
 // Non-AppError errors are sanitized as 500 SOLUM_INTERNAL_ERROR without leaking internal messages.
@@ -195,7 +232,7 @@ func WriteHTTP(w http.ResponseWriter, err error) {
 		WriteCodeHTTP(w, appErr.HTTPStatus(), appErr.ResolvedErrorCode(), appErr.Message, appErr.Details, appErr.AgentFixHint)
 		return
 	}
-	WriteCodeHTTP(w, http.StatusInternalServerError, ECInternalError, "internal server error", nil, "")
+	WriteCodeHTTP(w, http.StatusInternalServerError, ECInternalError, defaultInternalErrorMessage, nil, "")
 }
 
 // WriteCodeHTTP writes an explicit status, structured error code, and message as JSON.

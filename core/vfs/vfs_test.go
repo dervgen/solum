@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/dervgen/solum/core/internal/testutil"
+	"github.com/dervgen/solum/core/netguard"
 )
 
 func TestCleanPath(t *testing.T) {
@@ -309,5 +310,46 @@ func TestHTTPFS(t *testing.T) {
 
 	if _, err := store.List(ctx, ""); !errors.Is(err, ErrUnsupportedScheme) {
 		t.Fatalf("HTTP List err = %v, want ErrUnsupportedScheme", err)
+	}
+}
+
+func TestHTTPFS_NEG36907_DefaultClientBlocksMetadataSSRF(t *testing.T) {
+	baseG := runtime.NumGoroutine()
+	defer testutil.VerifyNoGoroutineLeaks(t, baseG)
+
+	ctx := context.Background()
+	store, err := NewHTTP("http://169.254.169.254", nil)
+	if err != nil {
+		t.Fatalf("NewHTTP: %v", err)
+	}
+	defer store.client.CloseIdleConnections()
+
+	if _, _, err := store.Open(ctx, "latest/meta-data/iam"); !errors.Is(err, netguard.ErrBlocked) {
+		t.Fatalf("Open metadata expected netguard.ErrBlocked, got %v", err)
+	}
+	if _, err := store.Stat(ctx, "latest/meta-data/iam"); !errors.Is(err, netguard.ErrBlocked) {
+		t.Fatalf("Stat metadata expected netguard.ErrBlocked, got %v", err)
+	}
+	if _, err := store.Put(ctx, "latest/meta-data/iam", strings.NewReader("x"), &PutOptions{ContentLength: 1}); !errors.Is(err, netguard.ErrBlocked) {
+		t.Fatalf("Put metadata expected netguard.ErrBlocked, got %v", err)
+	}
+	if err := store.Delete(ctx, "latest/meta-data/iam"); !errors.Is(err, netguard.ErrBlocked) {
+		t.Fatalf("Delete metadata expected netguard.ErrBlocked, got %v", err)
+	}
+
+	// Redirect from loopback server to cloud metadata must also be blocked.
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	redirStore, err := NewHTTP(redirector.URL, nil)
+	if err != nil {
+		t.Fatalf("NewHTTP redirector: %v", err)
+	}
+	defer redirStore.client.CloseIdleConnections()
+
+	if _, _, err := redirStore.Open(ctx, "bounce"); !errors.Is(err, netguard.ErrBlocked) {
+		t.Fatalf("Open redirect to metadata expected netguard.ErrBlocked, got %v", err)
 	}
 }

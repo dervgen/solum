@@ -3,12 +3,14 @@ package grpcutil
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/otel"
 	otelcodes "go.opentelemetry.io/otel/codes"
@@ -271,5 +273,31 @@ func TestObservabilityInterceptors_UnimplementedCardinalityAndSinglePanicSpanRec
 	streamPanicSpan := spans[len(spans)-1]
 	if got := len(streamPanicSpan.Events()); got != 1 {
 		t.Fatalf("stream panic span recorded %d events, want exactly 1 (no duplicate RecordError)", got)
+	}
+}
+
+func TestFormatPanicErrorAndCustomObservabilityRegistry(t *testing.T) {
+	sentinel := errors.New("sentinel panic err")
+	wrapped := formatPanicError(sentinel)
+	if !errors.Is(wrapped, sentinel) {
+		t.Fatalf("expected errors.Is(wrapped, sentinel) == true, got %v", wrapped)
+	}
+
+	reg := prometheus.NewRegistry()
+	obs, err := NewObservability("custom-reg-svc", slog.New(slog.DiscardHandler), reg)
+	if err != nil {
+		t.Fatalf("NewObservability: %v", err)
+	}
+	unary := obs.UnaryServerInterceptor()
+	if _, err := unary(context.Background(), "req", &grpc.UnaryServerInfo{FullMethod: "/svc/Ping"}, func(_ context.Context, _ any) (any, error) {
+		return "pong", nil
+	}); err != nil {
+		t.Fatalf("unary call: %v", err)
+	}
+
+	w := httptest.NewRecorder()
+	promhttp.HandlerFor(reg, promhttp.HandlerOpts{}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", http.NoBody))
+	if !strings.Contains(w.Body.String(), `service="custom-reg-svc"`) {
+		t.Fatalf("expected custom registry metric, got:\n%s", w.Body.String())
 	}
 }

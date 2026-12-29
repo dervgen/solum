@@ -6,6 +6,7 @@ require (
 	github.com/dervgen/solum/core v0.3.0
 	github.com/dervgen/solum/server v0.3.0
 	github.com/redis/go-redis/v9 v9.24.0
+	go.uber.org/goleak v1.3.0
 )
 
 require (

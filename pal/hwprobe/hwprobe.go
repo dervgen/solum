@@ -44,7 +44,10 @@ func Collect(ctx context.Context, diskPath string) Snapshot {
 		}
 	}
 
-	hostname, _ := os.Hostname()
+	hostname, err := os.Hostname()
+	if err != nil {
+		hostname = ""
+	}
 	hw := sysinfo.ProbeHardware(ctx)
 
 	snap := Snapshot{

@@ -1,11 +1,14 @@
 package spa
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	solumerrors "github.com/dervgen/solum/core/errors"
 )
 
 func TestSPAHandlerFeatures(t *testing.T) {
@@ -55,12 +58,22 @@ func TestSPAHandlerFeatures(t *testing.T) {
 		t.Fatalf("unexpected static response: code=%d cc=%q", recJS.Code, recJS.Header().Get("Cache-Control"))
 	}
 
-	// Missing static asset & dot segment & API path must 404 JSON
+	// Missing static asset & dot segment & API path must 404 with canonical nested error envelope
 	for _, p := range []string{"/console/assets/missing.js", "/console/.secret/leak.txt", "/console/api/v1/x"} {
 		rec404 := httptest.NewRecorder()
 		h.ServeHTTP(rec404, httptest.NewRequest(http.MethodGet, p, http.NoBody))
 		if rec404.Code != http.StatusNotFound {
 			t.Fatalf("%s: expected 404, got %d", p, rec404.Code)
+		}
+		if got := rec404.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("%s: expected X-Content-Type-Options=nosniff, got %q", p, got)
+		}
+		var env solumerrors.Envelope
+		if err := json.Unmarshal(rec404.Body.Bytes(), &env); err != nil {
+			t.Fatalf("%s: decode 404 envelope failed: %v body=%q", p, err, rec404.Body.String())
+		}
+		if env.Error.Code != solumerrors.ECNotFound || env.Error.Message != "not found" {
+			t.Fatalf("%s: unexpected 404 error envelope: %+v", p, env)
 		}
 	}
 }

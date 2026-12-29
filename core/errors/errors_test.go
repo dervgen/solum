@@ -48,3 +48,39 @@ func TestAppErrorAndWriteHTTP(t *testing.T) {
 		t.Fatalf("internal error leaked or wrong code: %+v", env2)
 	}
 }
+
+func TestResponder_InjectedLocaleLookup(t *testing.T) {
+	resp := NewResponder(func(code ErrorCode, locale string) (string, bool) {
+		if code == ECNotFound && locale == "zh-CN" {
+			return "资源不存在", true
+		}
+		return "", false
+	})
+
+	rec := httptest.NewRecorder()
+	resp.WriteHTTP(rec, "zh-CN", NotFound("item missing"))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d", rec.Code)
+	}
+	var env Envelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode envelope: %v", err)
+	}
+	if env.Error.Code != ECNotFound || env.Error.Message != "资源不存在" {
+		t.Fatalf("expected localized message, got %+v", env)
+	}
+
+	// Non-AppError must still be redacted.
+	rec500 := httptest.NewRecorder()
+	resp.WriteHTTP(rec500, "en", stderrors.New("db password leaked"))
+	if rec500.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d", rec500.Code)
+	}
+	var env500 Envelope
+	if err := json.Unmarshal(rec500.Body.Bytes(), &env500); err != nil {
+		t.Fatalf("decode env500: %v", err)
+	}
+	if env500.Error.Message != "internal server error" {
+		t.Fatalf("expected redacted 500 message, got %+v", env500)
+	}
+}

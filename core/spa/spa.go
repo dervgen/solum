@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +18,7 @@ import (
 	"path"
 	"strings"
 
+	solumerrors "github.com/dervgen/solum/core/errors"
 	"github.com/dervgen/solum/core/httpx"
 )
 
@@ -365,11 +365,7 @@ func (o *Options) withDefaults() Options {
 }
 
 func defaultNotFound(w http.ResponseWriter, _ *http.Request, message string) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusNotFound)
-	if err := json.NewEncoder(w).Encode(map[string]string{"error": message}); err != nil {
-		slog.Debug("spa default not-found write failed", "error", err)
-	}
+	solumerrors.WriteCodeHTTP(w, http.StatusNotFound, solumerrors.ECNotFound, message, nil, "")
 }
 
 func writeJSONNotFound(w http.ResponseWriter, r *http.Request, nf NotFoundFunc) {
