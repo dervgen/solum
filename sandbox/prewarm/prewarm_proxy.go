@@ -60,6 +60,9 @@ type SSRFProxy struct {
 	allowedPorts       map[int]bool
 	dialContext        func(ctx context.Context, network, addr string) (net.Conn, error)
 	transport          *http.Transport
+	closedCh           chan struct{}
+	serveDone          chan struct{}
+	watchDone          chan struct{}
 	sockPath           string
 	blockedCount       atomic.Int64
 	allowedCount       atomic.Int64
@@ -112,6 +115,9 @@ func StartSSRFProxy(ctx context.Context, sockPath string, opts SSRFProxyOptions)
 		allowedPorts:       ports,
 		dialContext:        dialFn,
 		transport:          tr,
+		closedCh:           make(chan struct{}),
+		serveDone:          make(chan struct{}),
+		watchDone:          make(chan struct{}),
 		skipHostValidation: opts.SkipHostValidation,
 	}
 	p.srv = &http.Server{
@@ -120,13 +126,20 @@ func StartSSRFProxy(ctx context.Context, sockPath string, opts SSRFProxyOptions)
 	}
 
 	go func() {
+		defer close(p.serveDone)
 		if sErr := p.srv.Serve(ln); sErr != nil && !errors.Is(sErr, http.ErrServerClosed) && !errors.Is(sErr, net.ErrClosed) {
 			slog.Debug("prewarm ssrf proxy serve exited", "error", sErr)
 		}
 	}()
 	go func() {
-		<-ctx.Done()
-		closeQuiet(p)
+		defer close(p.watchDone)
+		select {
+		case <-ctx.Done():
+			if sErr := p.shutdownInternal(); sErr != nil {
+				slog.Debug("prewarm ssrf proxy shutdown on ctx cancel", "error", sErr)
+			}
+		case <-p.closedCh:
+		}
 	}()
 	return p, nil
 }
@@ -155,21 +168,37 @@ func (p *SSRFProxy) AllowedCount() int64 {
 	return p.allowedCount.Load()
 }
 
-// Close shuts down the proxy listener, closes idle upstream sockets, and removes sockPath.
-func (p *SSRFProxy) Close() error {
-	if p == nil {
-		return nil
-	}
+func (p *SSRFProxy) shutdownInternal() error {
 	var err error
 	p.closeOnce.Do(func() {
+		close(p.closedCh)
 		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		err = p.srv.Shutdown(shutCtx)
+		if err != nil {
+			closeQuiet(p.srv)
+		}
 		p.transport.CloseIdleConnections()
 		closeQuiet(p.ln)
 		_ = os.Remove(p.sockPath)
 	})
+	<-p.serveDone
 	return err
+}
+
+// Close shuts down the proxy listener, stops background watchers, closes idle
+// upstream sockets, and removes sockPath.
+func (p *SSRFProxy) Close() error {
+	if p == nil {
+		return nil
+	}
+	err := p.shutdownInternal()
+	<-p.watchDone
+	return err
+}
+
+func isSSRFBlockedError(err error) bool {
+	return errors.Is(err, netguard.ErrBlocked) || errors.Is(err, netguard.ErrInvalidURL)
 }
 
 func (p *SSRFProxy) validateHostPort(host, portStr string, defaultPort int) (string, error) {
@@ -219,9 +248,7 @@ func (p *SSRFProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	upConn, dErr := p.dialContext(r.Context(), "tcp", targetAddr)
 	if dErr != nil {
-		if strings.Contains(strings.ToLower(dErr.Error()), "blocked") ||
-			strings.Contains(strings.ToLower(dErr.Error()), "disallowed") ||
-			strings.Contains(strings.ToLower(dErr.Error()), "ssrf") {
+		if isSSRFBlockedError(dErr) {
 			p.blockedCount.Add(1)
 			http.Error(w, "proxy blocked target: "+dErr.Error(), http.StatusForbidden)
 			return
@@ -298,9 +325,7 @@ func (p *SSRFProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := p.transport.RoundTrip(outReq)
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "blocked") ||
-			strings.Contains(strings.ToLower(err.Error()), "disallowed") ||
-			strings.Contains(strings.ToLower(err.Error()), "ssrf") {
+		if isSSRFBlockedError(err) {
 			p.blockedCount.Add(1)
 			http.Error(w, "proxy blocked target: "+err.Error(), http.StatusForbidden)
 			return
@@ -347,19 +372,57 @@ func RunLocalTCPToUDSBridge(ctx context.Context, udsPath string, cmdArgv []strin
 	defer closeQuiet(ln)
 
 	bridgeCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	var activeMu sync.Mutex
+	activeConns := make(map[net.Conn]struct{})
+	trackConn := func(c net.Conn) {
+		activeMu.Lock()
+		activeConns[c] = struct{}{}
+		activeMu.Unlock()
+	}
+	untrackConn := func(c net.Conn) {
+		activeMu.Lock()
+		delete(activeConns, c)
+		activeMu.Unlock()
+	}
+	closeAllActive := func() {
+		activeMu.Lock()
+		conns := make([]net.Conn, 0, len(activeConns))
+		for c := range activeConns {
+			conns = append(conns, c)
+		}
+		activeMu.Unlock()
+		for _, c := range conns {
+			closeQuiet(c)
+		}
+	}
+
+	var bridgeWG sync.WaitGroup
+	bridgeWG.Add(2)
 	go func() {
+		defer bridgeWG.Done()
 		<-bridgeCtx.Done()
 		closeQuiet(ln)
+		closeAllActive()
 	}()
 	go func() {
+		defer bridgeWG.Done()
 		for {
 			c, aErr := ln.Accept()
 			if aErr != nil {
 				return
 			}
-			go forwardTCPToUDS(bridgeCtx, c, udsPath)
+			bridgeWG.Add(1)
+			go func(conn net.Conn) {
+				defer bridgeWG.Done()
+				forwardTCPToUDS(bridgeCtx, conn, udsPath, trackConn, untrackConn)
+			}(c)
 		}
+	}()
+	defer func() {
+		cancel()
+		closeQuiet(ln)
+		closeAllActive()
+		bridgeWG.Wait()
 	}()
 
 	proxyURL := "http://" + ln.Addr().String()
@@ -381,14 +444,34 @@ func closeQuiet(c io.Closer) {
 	}
 }
 
-func forwardTCPToUDS(ctx context.Context, tcpConn net.Conn, udsPath string) {
-	defer closeQuiet(tcpConn)
+func forwardTCPToUDS(
+	ctx context.Context,
+	tcpConn net.Conn,
+	udsPath string,
+	track func(net.Conn),
+	untrack func(net.Conn),
+) {
+	track(tcpConn)
+	defer func() {
+		untrack(tcpConn)
+		closeQuiet(tcpConn)
+	}()
+	if ctx.Err() != nil {
+		return
+	}
 	var d net.Dialer
 	udsConn, err := d.DialContext(ctx, "unix", udsPath)
 	if err != nil {
 		return
 	}
-	defer closeQuiet(udsConn)
+	track(udsConn)
+	defer func() {
+		untrack(udsConn)
+		closeQuiet(udsConn)
+	}()
+	if ctx.Err() != nil {
+		return
+	}
 
 	var wg sync.WaitGroup
 	wg.Add(2)

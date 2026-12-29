@@ -11,9 +11,18 @@ import (
 )
 
 const (
-	headerContentType = "Content-Type"
-	mimeJSON          = "application/json; charset=utf-8"
-	mimePNG           = "image/png"
+	headerContentType        = "Content-Type"
+	headerContentTypeOptions = "X-Content-Type-Options"
+	nosniffValue             = "nosniff"
+	mimeJSON                 = "application/json; charset=utf-8"
+	mimePNG                  = "image/png"
+	internalErrorMessage     = "internal server error"
+
+	errCodeBadRequest    = "HDR_BAD_REQUEST"
+	errCodeUnauthorized  = "HDR_UNAUTHORIZED"
+	errCodeForbidden     = "HDR_FORBIDDEN"
+	errCodeNotFound      = "HDR_NOT_FOUND"
+	errCodeInternalError = "HDR_INTERNAL_ERROR"
 )
 
 // ErrImageNotFound indicates that the requested image ID could not be resolved by FrameLoader.
@@ -24,6 +33,18 @@ var ErrUnauthorized = errors.New("hdr: unauthorized")
 
 // ErrForbidden indicates that the caller is not permitted to inspect the requested image ID.
 var ErrForbidden = errors.New("hdr: forbidden")
+
+var errUntrustedScopeHeaders = errors.New("unauthenticated tenant/project scope headers are not trusted")
+
+type apiErrorBody struct {
+	Code         string `json:"code"`
+	Message      string `json:"message"`
+	AgentFixHint string `json:"agent_fix_hint,omitempty"`
+}
+
+type apiErrorEnvelope struct {
+	Error apiErrorBody `json:"error"`
+}
 
 // FrameLoader resolves an image identifier into a DecodedFrame on cache miss.
 type FrameLoader func(ctx context.Context, id string) (*DecodedFrame, error)
@@ -37,18 +58,24 @@ type Authorizer func(r *http.Request, imageID string) (scope string, err error)
 type ScopeResolver func(r *http.Request) string
 
 // HandlerOptions configures the embeddable HDR inspection HTTP handler.
+//
+// By default (Authorizer == nil, ScopeResolver == nil, TrustHeaderScope == false),
+// the handler operates in fail-closed single-tenant mode and rejects requests
+// carrying unauthenticated X-Tenant-ID or X-Project-ID headers with 403 Forbidden.
 type HandlerOptions struct {
-	Cache         *FrameCache
-	Loader        FrameLoader
-	Authorizer    Authorizer
-	ScopeResolver ScopeResolver
+	Cache            *FrameCache
+	Loader           FrameLoader
+	Authorizer       Authorizer
+	ScopeResolver    ScopeResolver
+	TrustHeaderScope bool
 }
 
 type httpHandler struct {
-	cache         *FrameCache
-	loader        FrameLoader
-	authorizer    Authorizer
-	scopeResolver ScopeResolver
+	cache            *FrameCache
+	loader           FrameLoader
+	authorizer       Authorizer
+	scopeResolver    ScopeResolver
+	trustHeaderScope bool
 }
 
 type compareJSONResponse struct {
@@ -68,15 +95,12 @@ func NewHandler(opts HandlerOptions) http.Handler {
 	if cache == nil {
 		cache = NewFrameCache(DefaultCacheBudgetBytes)
 	}
-	scopeResolver := opts.ScopeResolver
-	if scopeResolver == nil {
-		scopeResolver = defaultHeaderScopeResolver
-	}
 	h := &httpHandler{
-		cache:         cache,
-		loader:        opts.Loader,
-		authorizer:    opts.Authorizer,
-		scopeResolver: scopeResolver,
+		cache:            cache,
+		loader:           opts.Loader,
+		authorizer:       opts.Authorizer,
+		scopeResolver:    opts.ScopeResolver,
+		trustHeaderScope: opts.TrustHeaderScope,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /images/{id}/render", h.handleRender)
@@ -100,15 +124,26 @@ func (h *httpHandler) resolveFrame(r *http.Request, id string) (*DecodedFrame, e
 		return nil, ErrImageNotFound
 	}
 	var scope string
-	if h.authorizer != nil {
+	switch {
+	case h.authorizer != nil:
 		authScope, err := h.authorizer(r, id)
 		if err != nil {
 			return nil, err
 		}
 		scope = authScope
-	}
-	if scope == "" && h.scopeResolver != nil {
+		if scope == "" && h.scopeResolver != nil {
+			scope = h.scopeResolver(r)
+		} else if scope == "" && h.trustHeaderScope {
+			scope = defaultHeaderScopeResolver(r)
+		}
+	case h.scopeResolver != nil:
 		scope = h.scopeResolver(r)
+	case h.trustHeaderScope:
+		scope = defaultHeaderScopeResolver(r)
+	default:
+		if strings.TrimSpace(r.Header.Get("X-Tenant-ID")) != "" || strings.TrimSpace(r.Header.Get("X-Project-ID")) != "" {
+			return nil, errUntrustedScopeHeaders
+		}
 	}
 	cacheKey := id
 	if scope != "" {
@@ -161,10 +196,11 @@ func (h *httpHandler) handleRender(w http.ResponseWriter, r *http.Request) {
 	}
 	pngBytes, err := RenderPNG(frame, parseRenderOptionsQuery(r))
 	if err != nil {
-		writeErrorPayload(w, http.StatusBadRequest, err.Error())
+		writeErrorPayload(w, http.StatusBadRequest, errCodeBadRequest, err.Error(), "Verify tonemap, channel, exposure, and gamma query parameters.")
 		return
 	}
 	w.Header().Set(headerContentType, mimePNG)
+	w.Header().Set(headerContentTypeOptions, nosniffValue)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(pngBytes)
 }
@@ -179,12 +215,12 @@ func (h *httpHandler) handleProbe(w http.ResponseWriter, r *http.Request) {
 	x64, errX := strconv.ParseUint(q.Get("x"), 10, 32)
 	y64, errY := strconv.ParseUint(q.Get("y"), 10, 32)
 	if errX != nil || errY != nil {
-		writeErrorPayload(w, http.StatusBadRequest, "valid x and y query integers are required")
+		writeErrorPayload(w, http.StatusBadRequest, errCodeBadRequest, "valid x and y query integers are required", "Provide non-negative integer x and y query parameters.")
 		return
 	}
 	probe, err := ProbePixel(frame, uint32(x64), uint32(y64), parseRenderOptionsQuery(r))
 	if err != nil {
-		writeErrorPayload(w, http.StatusBadRequest, err.Error())
+		writeErrorPayload(w, http.StatusBadRequest, errCodeBadRequest, err.Error(), "Ensure x and y are within image bounds.")
 		return
 	}
 	writeJSONPayload(w, http.StatusOK, probe)
@@ -204,7 +240,7 @@ func (h *httpHandler) handleCompare(w http.ResponseWriter, r *http.Request) {
 	refID := q.Get("ref")
 	candID := q.Get("cand")
 	if refID == "" || candID == "" {
-		writeErrorPayload(w, http.StatusBadRequest, "ref and cand query parameters are required")
+		writeErrorPayload(w, http.StatusBadRequest, errCodeBadRequest, "ref and cand query parameters are required", "Supply both ref and cand image identifiers.")
 		return
 	}
 	refFrame, err := h.resolveFrame(r, refID)
@@ -225,11 +261,12 @@ func (h *httpHandler) handleCompare(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := CompareFramesInSpace(refFrame, candFrame, q.Get("mode"), q.Get("space"), amp, nil)
 	if err != nil {
-		writeErrorPayload(w, http.StatusBadRequest, err.Error())
+		writeErrorPayload(w, http.StatusBadRequest, errCodeBadRequest, err.Error(), "Ensure both frames have matching dimensions and valid mode/space.")
 		return
 	}
 	if strings.EqualFold(q.Get("format"), "png") {
 		w.Header().Set(headerContentType, mimePNG)
+		w.Header().Set(headerContentTypeOptions, nosniffValue)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(res.DiffPNG)
 		return
@@ -251,27 +288,41 @@ func (h *httpHandler) handleCompare(w http.ResponseWriter, r *http.Request) {
 func writeHTTPError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrUnauthorized):
-		writeErrorPayload(w, http.StatusUnauthorized, err.Error())
+		writeErrorPayload(w, http.StatusUnauthorized, errCodeUnauthorized, "unauthorized", "Provide valid caller credentials.")
+	case errors.Is(err, errUntrustedScopeHeaders):
+		writeErrorPayload(w, http.StatusForbidden, errCodeForbidden, errUntrustedScopeHeaders.Error(), "Configure Authorizer, ScopeResolver, or set TrustHeaderScope=true behind a trusted proxy.")
 	case errors.Is(err, ErrForbidden):
-		writeErrorPayload(w, http.StatusForbidden, err.Error())
+		writeErrorPayload(w, http.StatusForbidden, errCodeForbidden, "forbidden", "Verify caller permissions for the requested image.")
 	case errors.Is(err, ErrImageNotFound):
-		writeErrorPayload(w, http.StatusNotFound, err.Error())
+		writeErrorPayload(w, http.StatusNotFound, errCodeNotFound, "image not found", "Verify the image id and tenant scope.")
 	default:
-		writeErrorPayload(w, http.StatusInternalServerError, err.Error())
+		writeErrorPayload(w, http.StatusInternalServerError, errCodeInternalError, internalErrorMessage, "Retry the request or inspect server logs.")
 	}
 }
 
-func writeErrorPayload(w http.ResponseWriter, status int, msg string) {
-	type errEnvelope struct {
-		Err string `json:"error"`
+func writeErrorPayload(w http.ResponseWriter, status int, code, msg, fixHint string) {
+	if status >= http.StatusInternalServerError {
+		msg = internalErrorMessage
+		if code == "" {
+			code = errCodeInternalError
+		}
 	}
-	writeJSONPayload(w, status, errEnvelope{Err: msg})
+	writeJSONPayload(w, status, apiErrorEnvelope{
+		Error: apiErrorBody{
+			Code:         code,
+			Message:      msg,
+			AgentFixHint: fixHint,
+		},
+	})
 }
 
 func writeJSONPayload(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set(headerContentTypeOptions, nosniffValue)
 	b, err := json.Marshal(payload)
 	if err != nil {
-		http.Error(w, "encode error", http.StatusInternalServerError)
+		w.Header().Set(headerContentType, mimeJSON)
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"code":"HDR_INTERNAL_ERROR","message":"internal server error"}}`))
 		return
 	}
 	w.Header().Set(headerContentType, mimeJSON)

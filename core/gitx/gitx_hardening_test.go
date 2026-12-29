@@ -158,7 +158,7 @@ func TestRunRejectsProtectedConfigOverrides(t *testing.T) {
 	if _, err := Run(ctx, Options{ConfigArgs: []string{"-c", "protocol.file.allow=always"}}, "--version"); err == nil {
 		t.Fatal("expected raw protocol.file.allow=always in ConfigArgs to be rejected")
 	}
-	res, err = Run(ctx, Options{AllowLocalFileProtocol: true}, "config", "--get", "protocol.file.allow")
+	res, err = Run(ctx, Options{Dir: t.TempDir(), AllowLocalFileProtocol: true}, "config", "--get", "protocol.file.allow")
 	if err != nil || strings.TrimSpace(res.Stdout) != "always" {
 		t.Fatalf("expected AllowLocalFileProtocol=true to set protocol.file.allow=always, got stdout=%q err=%v", res.Stdout, err)
 	}

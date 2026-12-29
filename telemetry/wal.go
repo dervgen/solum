@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -50,11 +52,15 @@ type JSONLStore struct {
 	mem          *MemoryStore
 	root         *os.Root
 	file         *os.File
+	renameFn     func(oldname, newname string) error
+	degradedErr  error
+	dirPath      string
 	baseName     string
 	opts         JSONLStoreOptions
 	writtenBytes int64
 	walMu        sync.Mutex
 	closed       bool
+	degraded     bool
 }
 
 // NewJSONLStore opens (or creates) the JSONL WAL at opts.Path using an os.Root-confined
@@ -95,6 +101,7 @@ func NewJSONLStore(opts JSONLStoreOptions) (*JSONLStore, error) {
 		mem:          mem,
 		root:         root,
 		file:         f,
+		dirPath:      dirPath,
 		baseName:     baseName,
 		opts:         opts,
 		writtenBytes: initialSize,
@@ -216,18 +223,44 @@ func applyWALLine(ctx context.Context, mem *MemoryStore, line string) error {
 	return nil
 }
 
-func (s *JSONLStore) appendRecord(rec *walRecord) error {
+// Degraded reports whether the WAL failed to reopen its file handle after a
+// compaction attempt and has not yet recovered.
+func (s *JSONLStore) Degraded() (bool, error) {
+	s.walMu.Lock()
+	defer s.walMu.Unlock()
+	return s.degraded, s.degradedErr
+}
+
+func (s *JSONLStore) reopenWALLocked() error {
+	if s.root == nil {
+		return errors.New("telemetry: JSONLStore is closed")
+	}
+	reopened, err := s.root.OpenFile(s.baseName, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		s.degraded = true
+		s.degradedErr = err
+		return err
+	}
+	s.file = reopened
+	s.degraded = false
+	s.degradedErr = nil
+	return nil
+}
+
+func (s *JSONLStore) writeRecordLocked(rec *walRecord) error {
+	if s.closed || s.root == nil {
+		return errors.New("telemetry: JSONLStore is closed")
+	}
+	if s.file == nil {
+		if err := s.reopenWALLocked(); err != nil {
+			return fmt.Errorf("telemetry: WAL degraded (reopen failed): %w", err)
+		}
+	}
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return fmt.Errorf("telemetry: marshal WAL record: %w", err)
 	}
 	b = append(b, '\n')
-
-	s.walMu.Lock()
-	defer s.walMu.Unlock()
-	if s.closed || s.file == nil {
-		return errors.New("telemetry: JSONLStore is closed")
-	}
 	n, err := s.file.Write(b)
 	if err != nil {
 		return fmt.Errorf("telemetry: write WAL record: %w", err)
@@ -238,6 +271,10 @@ func (s *JSONLStore) appendRecord(rec *walRecord) error {
 		}
 	}
 	s.writtenBytes += int64(n)
+	return nil
+}
+
+func (s *JSONLStore) maybeCompactLocked() error {
 	if s.opts.CompactMaxBytes > 0 && s.writtenBytes >= s.opts.CompactMaxBytes {
 		return s.compactLocked()
 	}
@@ -288,15 +325,35 @@ func (s *JSONLStore) compactLocked() error {
 		_ = s.file.Close()
 		s.file = nil
 	}
-	if err := s.root.Rename(tmpName, s.baseName); err != nil {
-		return fmt.Errorf("telemetry: rename compact WAL: %w", err)
+	rename := s.root.Rename
+	if s.renameFn != nil {
+		rename = s.renameFn
 	}
-	reopened, err := s.root.OpenFile(s.baseName, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return fmt.Errorf("telemetry: reopen compacted WAL: %w", err)
+	if err := rename(tmpName, s.baseName); err != nil {
+		var errs []error
+		errs = append(errs, fmt.Errorf("telemetry: rename compact WAL: %w", err))
+		if rmErr := s.root.Remove(tmpName); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("telemetry: remove compact temp WAL: %w", rmErr))
+		}
+		if reopenErr := s.reopenWALLocked(); reopenErr != nil {
+			errs = append(errs, fmt.Errorf("telemetry: restore original WAL after compact failure: %w", reopenErr))
+		}
+		return errors.Join(errs...)
 	}
-	s.file = reopened
+	syncErr := syncDir(s.dirPath)
+	if reopenErr := s.reopenWALLocked(); reopenErr != nil {
+		if syncErr != nil {
+			return errors.Join(
+				fmt.Errorf("telemetry: sync WAL dir: %w", syncErr),
+				fmt.Errorf("telemetry: reopen compacted WAL: %w", reopenErr),
+			)
+		}
+		return fmt.Errorf("telemetry: reopen compacted WAL: %w", reopenErr)
+	}
 	s.writtenBytes = total
+	if syncErr != nil {
+		return fmt.Errorf("telemetry: sync WAL dir: %w", syncErr)
+	}
 	return nil
 }
 
@@ -392,16 +449,38 @@ func (s *JSONLStore) Close() error {
 	return closeErr
 }
 
-// UpsertRun creates or merges metadata for a run and appends a WAL record.
+func normalizeRunForWAL(run Run) Run {
+	if run.ID == "" {
+		run.ID = DefaultRunID
+	}
+	if run.Status == "" {
+		run.Status = runStatusActive
+	}
+	now := time.Now().UTC()
+	if run.CreatedAt.IsZero() {
+		run.CreatedAt = now
+	}
+	if run.UpdatedAt.IsZero() {
+		run.UpdatedAt = now
+	}
+	if run.Configs != nil {
+		run.Configs = maps.Clone(run.Configs)
+	}
+	return run
+}
+
+// UpsertRun appends a WAL record first and commits run metadata to memory only on durable write success.
 func (s *JSONLStore) UpsertRun(ctx context.Context, run Run) error {
-	if err := s.mem.UpsertRun(ctx, run); err != nil {
+	norm := normalizeRunForWAL(run)
+	s.walMu.Lock()
+	defer s.walMu.Unlock()
+	if err := s.writeRecordLocked(&walRecord{Op: walOpUpsertRun, Run: &norm}); err != nil {
 		return err
 	}
-	stored, err := s.mem.GetRun(ctx, run.TenantID, run.ProjectID, firstNonEmpty(run.ID, DefaultRunID))
-	if err != nil {
-		stored = run
+	if err := s.mem.UpsertRun(ctx, norm); err != nil {
+		return err
 	}
-	return s.appendRecord(&walRecord{Op: walOpUpsertRun, Run: &stored})
+	return s.maybeCompactLocked()
 }
 
 // GetRun returns metadata and configs for a single scoped run.
@@ -409,17 +488,25 @@ func (s *JSONLStore) GetRun(ctx context.Context, tenantID, projectID, runID stri
 	return s.mem.GetRun(ctx, tenantID, projectID, runID)
 }
 
-// DeleteRun removes a scoped run from memory and appends a delete tombstone to the WAL.
+// DeleteRun appends a delete tombstone to the WAL first and removes the run from memory only on write success.
 func (s *JSONLStore) DeleteRun(ctx context.Context, tenantID, projectID, runID string) error {
-	if err := s.mem.DeleteRun(ctx, tenantID, projectID, runID); err != nil {
+	s.walMu.Lock()
+	defer s.walMu.Unlock()
+	if _, err := s.mem.GetRun(ctx, tenantID, projectID, runID); err != nil {
 		return err
 	}
-	return s.appendRecord(&walRecord{
+	if err := s.writeRecordLocked(&walRecord{
 		Op:        walOpDeleteRun,
 		TenantID:  tenantID,
 		ProjectID: projectID,
 		RunID:     runID,
-	})
+	}); err != nil {
+		return err
+	}
+	if err := s.mem.DeleteRun(ctx, tenantID, projectID, runID); err != nil {
+		return err
+	}
+	return s.maybeCompactLocked()
 }
 
 // ListRuns returns runs matching the tenant, project, and optional query filter.
@@ -432,21 +519,27 @@ func (s *JSONLStore) GetRunConfigs(ctx context.Context, tenantID, projectID, run
 	return s.mem.GetRunConfigs(ctx, tenantID, projectID, runID)
 }
 
-// AppendScalars appends scalar points into memory and persists them to the WAL.
+// AppendScalars persists scalar points to the WAL first and commits them to memory only on write success.
 func (s *JSONLStore) AppendScalars(ctx context.Context, tenantID, projectID, runID string, points []ScalarPoint) error {
 	if len(points) == 0 {
 		return nil
 	}
-	if err := s.mem.AppendScalars(ctx, tenantID, projectID, runID, points); err != nil {
-		return err
-	}
-	return s.appendRecord(&walRecord{
+	resolvedRunID := firstNonEmpty(runID, DefaultRunID)
+	s.walMu.Lock()
+	defer s.walMu.Unlock()
+	if err := s.writeRecordLocked(&walRecord{
 		Op:        walOpScalars,
 		TenantID:  tenantID,
 		ProjectID: projectID,
-		RunID:     firstNonEmpty(runID, DefaultRunID),
+		RunID:     resolvedRunID,
 		Scalars:   points,
-	})
+	}); err != nil {
+		return err
+	}
+	if err := s.mem.AppendScalars(ctx, tenantID, projectID, resolvedRunID, points); err != nil {
+		return err
+	}
+	return s.maybeCompactLocked()
 }
 
 // QueryScalars retrieves scalar series for a run with lock-free LTTB downsampling.
@@ -454,21 +547,27 @@ func (s *JSONLStore) QueryScalars(ctx context.Context, query ScalarQuery) (map[s
 	return s.mem.QueryScalars(ctx, query)
 }
 
-// AppendSpans appends OTLP spans into memory and persists them to the WAL.
+// AppendSpans persists OTLP spans to the WAL first and commits them to memory only on write success.
 func (s *JSONLStore) AppendSpans(ctx context.Context, tenantID, projectID, runID string, spans []SpanRecord) error {
 	if len(spans) == 0 {
 		return nil
 	}
-	if err := s.mem.AppendSpans(ctx, tenantID, projectID, runID, spans); err != nil {
-		return err
-	}
-	return s.appendRecord(&walRecord{
+	resolvedRunID := firstNonEmpty(runID, DefaultRunID)
+	s.walMu.Lock()
+	defer s.walMu.Unlock()
+	if err := s.writeRecordLocked(&walRecord{
 		Op:        walOpSpans,
 		TenantID:  tenantID,
 		ProjectID: projectID,
-		RunID:     firstNonEmpty(runID, DefaultRunID),
+		RunID:     resolvedRunID,
 		Spans:     spans,
-	})
+	}); err != nil {
+		return err
+	}
+	if err := s.mem.AppendSpans(ctx, tenantID, projectID, resolvedRunID, spans); err != nil {
+		return err
+	}
+	return s.maybeCompactLocked()
 }
 
 // QuerySpans returns spans for a run, optionally filtered by 128-bit W3C trace_id.
@@ -476,21 +575,27 @@ func (s *JSONLStore) QuerySpans(ctx context.Context, tenantID, projectID, runID,
 	return s.mem.QuerySpans(ctx, tenantID, projectID, runID, traceID)
 }
 
-// AppendLogs appends OTLP logs into memory and persists them to the WAL.
+// AppendLogs persists OTLP logs to the WAL first and commits them to memory only on write success.
 func (s *JSONLStore) AppendLogs(ctx context.Context, tenantID, projectID, runID string, logs []LogRecord) error {
 	if len(logs) == 0 {
 		return nil
 	}
-	if err := s.mem.AppendLogs(ctx, tenantID, projectID, runID, logs); err != nil {
-		return err
-	}
-	return s.appendRecord(&walRecord{
+	resolvedRunID := firstNonEmpty(runID, DefaultRunID)
+	s.walMu.Lock()
+	defer s.walMu.Unlock()
+	if err := s.writeRecordLocked(&walRecord{
 		Op:        walOpLogs,
 		TenantID:  tenantID,
 		ProjectID: projectID,
-		RunID:     firstNonEmpty(runID, DefaultRunID),
+		RunID:     resolvedRunID,
 		Logs:      logs,
-	})
+	}); err != nil {
+		return err
+	}
+	if err := s.mem.AppendLogs(ctx, tenantID, projectID, resolvedRunID, logs); err != nil {
+		return err
+	}
+	return s.maybeCompactLocked()
 }
 
 // QueryLogs returns logs for a run, optionally filtered by severity.
@@ -498,21 +603,27 @@ func (s *JSONLStore) QueryLogs(ctx context.Context, tenantID, projectID, runID, 
 	return s.mem.QueryLogs(ctx, tenantID, projectID, runID, severity)
 }
 
-// AppendArtifacts appends ResourceURI artifact references into memory and persists them to the WAL.
+// AppendArtifacts persists ResourceURI artifacts to the WAL first and commits them to memory only on write success.
 func (s *JSONLStore) AppendArtifacts(ctx context.Context, tenantID, projectID, runID string, artifacts []ArtifactRecord) error {
 	if len(artifacts) == 0 {
 		return nil
 	}
-	if err := s.mem.AppendArtifacts(ctx, tenantID, projectID, runID, artifacts); err != nil {
-		return err
-	}
-	return s.appendRecord(&walRecord{
+	resolvedRunID := firstNonEmpty(runID, DefaultRunID)
+	s.walMu.Lock()
+	defer s.walMu.Unlock()
+	if err := s.writeRecordLocked(&walRecord{
 		Op:        walOpArtifacts,
 		TenantID:  tenantID,
 		ProjectID: projectID,
-		RunID:     firstNonEmpty(runID, DefaultRunID),
+		RunID:     resolvedRunID,
 		Artifacts: artifacts,
-	})
+	}); err != nil {
+		return err
+	}
+	if err := s.mem.AppendArtifacts(ctx, tenantID, projectID, resolvedRunID, artifacts); err != nil {
+		return err
+	}
+	return s.maybeCompactLocked()
 }
 
 // QueryArtifacts returns all ResourceURI artifact references recorded for a run.

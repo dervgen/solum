@@ -5,6 +5,7 @@ package grpcutil
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
@@ -39,25 +40,31 @@ var (
 	defaultDurationBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 )
 
+func newHandledTotalCounter() *prometheus.CounterVec {
+	return prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "grpc_server_handled_total",
+			Help: "Total number of gRPC server calls completed by service, method, and status code.",
+		},
+		[]string{"service", "method", "code"},
+	)
+}
+
+func newHandlingSecondsHistogram() *prometheus.HistogramVec {
+	return prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "grpc_server_handling_seconds",
+			Help:    "Latency of gRPC server calls in seconds by service and method.",
+			Buckets: defaultDurationBuckets,
+		},
+		[]string{"service", "method"},
+	)
+}
+
 func initMetrics() {
 	metricsOnce.Do(func() {
-		grpcServerHandledTotal = prometheus.NewCounterVec(
-			prometheus.CounterOpts{
-				Name: "grpc_server_handled_total",
-				Help: "Total number of gRPC server calls completed by service, method, and status code.",
-			},
-			[]string{"service", "method", "code"},
-		)
-
-		grpcServerHandlingSeconds = prometheus.NewHistogramVec(
-			prometheus.HistogramOpts{
-				Name:    "grpc_server_handling_seconds",
-				Help:    "Latency of gRPC server calls in seconds by service and method.",
-				Buckets: defaultDurationBuckets,
-			},
-			[]string{"service", "method"},
-		)
-
+		grpcServerHandledTotal = newHandledTotalCounter()
+		grpcServerHandlingSeconds = newHandlingSecondsHistogram()
 		prometheus.MustRegister(grpcServerHandledTotal, grpcServerHandlingSeconds)
 	})
 }
@@ -109,6 +116,87 @@ func DefaultServerOptions(maxMsgBytes int) []grpc.ServerOption {
 	}
 }
 
+// Observability holds isolated gRPC server interceptor dependencies (service
+// name, logger, and Prometheus RED collectors registered on a caller-supplied
+// prometheus.Registerer) without relying on package-level global metrics.
+type Observability struct {
+	logger          *slog.Logger
+	handledTotal    *prometheus.CounterVec
+	handlingSeconds *prometheus.HistogramVec
+	serviceName     string
+}
+
+// NewObservability constructs an Observability instance registering gRPC RED
+// collectors on reg (defaults to prometheus.DefaultRegisterer when nil).
+func NewObservability(serviceName string, logger *slog.Logger, reg prometheus.Registerer) (*Observability, error) {
+	if serviceName == "" {
+		serviceName = defaultServiceName
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if reg == nil {
+		reg = prometheus.DefaultRegisterer
+	}
+	handled, err := registerCounterVec(reg, newHandledTotalCounter())
+	if err != nil {
+		return nil, err
+	}
+	handling, err := registerHistogramVec(reg, newHandlingSecondsHistogram())
+	if err != nil {
+		return nil, err
+	}
+	return &Observability{
+		logger:          logger,
+		handledTotal:    handled,
+		handlingSeconds: handling,
+		serviceName:     serviceName,
+	}, nil
+}
+
+func registerCounterVec(reg prometheus.Registerer, cv *prometheus.CounterVec) (*prometheus.CounterVec, error) {
+	if err := reg.Register(cv); err != nil {
+		var are prometheus.AlreadyRegisteredError
+		if errors.As(err, &are) {
+			if existing, ok := are.ExistingCollector.(*prometheus.CounterVec); ok {
+				return existing, nil
+			}
+		}
+		return nil, err
+	}
+	return cv, nil
+}
+
+func registerHistogramVec(reg prometheus.Registerer, hv *prometheus.HistogramVec) (*prometheus.HistogramVec, error) {
+	if err := reg.Register(hv); err != nil {
+		var are prometheus.AlreadyRegisteredError
+		if errors.As(err, &are) {
+			if existing, ok := are.ExistingCollector.(*prometheus.HistogramVec); ok {
+				return existing, nil
+			}
+		}
+		return nil, err
+	}
+	return hv, nil
+}
+
+func formatPanicError(r any) error {
+	if errVal, ok := r.(error); ok {
+		return fmt.Errorf("panic: %w", errVal)
+	}
+	return fmt.Errorf("panic: %v", r)
+}
+
+// UnaryServerInterceptor returns a gRPC unary server interceptor backed by o.
+func (o *Observability) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
+	return newUnaryInterceptor(o.serviceName, o.logger, o.handledTotal, o.handlingSeconds)
+}
+
+// StreamServerInterceptor returns a gRPC stream server interceptor backed by o.
+func (o *Observability) StreamServerInterceptor() grpc.StreamServerInterceptor {
+	return newStreamInterceptor(o.serviceName, o.logger, o.handledTotal, o.handlingSeconds)
+}
+
 // ObservabilityUnaryInterceptor returns a gRPC unary server interceptor that:
 //   - extracts W3C traceparent/tracestate from incoming gRPC metadata,
 //   - starts an OpenTelemetry server span named "grpc.<method>",
@@ -123,7 +211,15 @@ func ObservabilityUnaryInterceptor(serviceName string, logger *slog.Logger) grpc
 		logger = slog.Default()
 	}
 	initMetrics()
+	return newUnaryInterceptor(serviceName, logger, grpcServerHandledTotal, grpcServerHandlingSeconds)
+}
 
+func newUnaryInterceptor(
+	serviceName string,
+	logger *slog.Logger,
+	handledTotal *prometheus.CounterVec,
+	handlingSeconds *prometheus.HistogramVec,
+) grpc.UnaryServerInterceptor {
 	return func(
 		ctx context.Context,
 		req any,
@@ -136,7 +232,7 @@ func ObservabilityUnaryInterceptor(serviceName string, logger *slog.Logger) grpc
 			var panicErr error
 			if r := recover(); r != nil {
 				err = status.Error(codes.Internal, "internal server error")
-				panicErr = fmt.Errorf("panic: %v", r)
+				panicErr = formatPanicError(r)
 				logger.ErrorContext(ctx, "grpc unary panic recovered",
 					"service", serviceName,
 					"method", info.FullMethod,
@@ -144,7 +240,7 @@ func ObservabilityUnaryInterceptor(serviceName string, logger *slog.Logger) grpc
 					"stack", string(debug.Stack()),
 				)
 			}
-			finishServerCall(ctx, span, logger, serviceName, info.FullMethod, start, err, panicErr)
+			finishServerCall(ctx, span, logger, handledTotal, handlingSeconds, serviceName, info.FullMethod, start, err, panicErr)
 		}()
 
 		return handler(ctx, req)
@@ -162,7 +258,15 @@ func ObservabilityStreamInterceptor(serviceName string, logger *slog.Logger) grp
 		logger = slog.Default()
 	}
 	initMetrics()
+	return newStreamInterceptor(serviceName, logger, grpcServerHandledTotal, grpcServerHandlingSeconds)
+}
 
+func newStreamInterceptor(
+	serviceName string,
+	logger *slog.Logger,
+	handledTotal *prometheus.CounterVec,
+	handlingSeconds *prometheus.HistogramVec,
+) grpc.StreamServerInterceptor {
 	return func(
 		srv any,
 		ss grpc.ServerStream,
@@ -175,7 +279,7 @@ func ObservabilityStreamInterceptor(serviceName string, logger *slog.Logger) grp
 			var panicErr error
 			if r := recover(); r != nil {
 				err = status.Error(codes.Internal, "internal server error")
-				panicErr = fmt.Errorf("panic: %v", r)
+				panicErr = formatPanicError(r)
 				logger.ErrorContext(ctx, "grpc stream panic recovered",
 					"service", serviceName,
 					"method", info.FullMethod,
@@ -183,7 +287,7 @@ func ObservabilityStreamInterceptor(serviceName string, logger *slog.Logger) grp
 					"stack", string(debug.Stack()),
 				)
 			}
-			finishServerCall(ctx, span, logger, serviceName, info.FullMethod, start, err, panicErr)
+			finishServerCall(ctx, span, logger, handledTotal, handlingSeconds, serviceName, info.FullMethod, start, err, panicErr)
 		}()
 
 		wrapped := &wrappedServerStream{
@@ -213,6 +317,8 @@ func finishServerCall(
 	ctx context.Context,
 	span trace.Span,
 	logger *slog.Logger,
+	handledTotal *prometheus.CounterVec,
+	handlingSeconds *prometheus.HistogramVec,
 	serviceName, fullMethod string,
 	start time.Time,
 	err, panicErr error,
@@ -225,8 +331,8 @@ func finishServerCall(
 	if stCode == codes.Unimplemented {
 		metricMethod = unimplementedMethodLabel
 	}
-	grpcServerHandledTotal.WithLabelValues(serviceName, metricMethod, codeStr).Inc()
-	grpcServerHandlingSeconds.WithLabelValues(serviceName, metricMethod).Observe(duration)
+	handledTotal.WithLabelValues(serviceName, metricMethod, codeStr).Inc()
+	handlingSeconds.WithLabelValues(serviceName, metricMethod).Observe(duration)
 
 	span.SetAttributes(attribute.String("rpc.grpc.status_code", codeStr))
 	if err != nil {

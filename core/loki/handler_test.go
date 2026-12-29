@@ -174,16 +174,13 @@ func TestSlogHandlerLevelLabel(t *testing.T) {
 }
 
 func TestNewSlogHandlerNilClient(t *testing.T) {
-	defer func() {
-		r := recover()
-		if r == nil {
-			t.Fatal("expected panic for nil client")
-		}
-		msg, ok := r.(string)
-		if !ok || !strings.Contains(msg, "nil client") {
-			t.Fatalf("unexpected panic value: %v", r)
-		}
-	}()
-
-	NewSlogHandler(nil, map[string]string{"app": "test"})
+	h := NewSlogHandler(nil, map[string]string{"app": "test"})
+	if h != slog.DiscardHandler {
+		t.Fatalf("expected slog.DiscardHandler for nil client, got %T", h)
+	}
+	if h.Enabled(context.Background(), slog.LevelError) {
+		t.Fatal("expected DiscardHandler to report Enabled=false")
+	}
+	// Logging through the returned handler must be a safe no-op without panicking.
+	slog.New(h).Error("discarded message", "k", "v")
 }

@@ -289,6 +289,13 @@ func (q *WorkQueue) processLoop(ctx context.Context) {
 	}
 }
 
+func formatPanicError(r any) error {
+	if errVal, ok := r.(error); ok {
+		return fmt.Errorf("reconcile panic: %w", errVal)
+	}
+	return fmt.Errorf("reconcile panic: %v", r)
+}
+
 // processOne runs a single reconcile and handles result / error / panic.
 func (q *WorkQueue) processOne(ctx context.Context, req Request) {
 	key := req.qualifiedKey()
@@ -301,7 +308,7 @@ func (q *WorkQueue) processOne(ctx context.Context, req Request) {
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
-				err = fmt.Errorf("reconcile panic: %v", r)
+				err = formatPanicError(r)
 				slog.Error("reconcile handler panicked",
 					"key", key,
 					"panic", r,

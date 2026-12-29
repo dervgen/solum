@@ -24,6 +24,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/dervgen/solum/core/netguard"
 	"github.com/dervgen/solum/server/authmw"
 )
 
@@ -174,7 +175,7 @@ func (c *Client) Close() {
 
 func applyConfigDefaults(cfg *Config) {
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: defaultHTTPTimeout}
+		cfg.HTTPClient = netguard.NewSafeHTTPClient(defaultHTTPTimeout, netguard.Policy{AllowPrivate: true})
 	}
 	if cfg.StateTTL <= 0 {
 		cfg.StateTTL = defaultStateTTL
@@ -201,6 +202,18 @@ func applyConfigDefaults(cfg *Config) {
 		copy(cp, cfg.Scopes)
 		cfg.Scopes = cp
 	}
+}
+
+var discoveryNetguardPolicy = netguard.Policy{AllowPrivate: true}
+
+func validateDiscoveryEndpoint(name, raw string) error {
+	if err := netguard.ValidateURL(raw, discoveryNetguardPolicy); err != nil {
+		return fmt.Errorf("discovery %s: %w: %w", name, err, ErrInvalidConfig)
+	}
+	if err := validateEndpointURL(raw); err != nil {
+		return fmt.Errorf("discovery %s: %w", name, err)
+	}
+	return nil
 }
 
 func validateEndpointURL(raw string) error {
@@ -314,6 +327,25 @@ func (c *Client) fetchDiscovery(ctx context.Context) (*DiscoveryMetadata, error)
 	}
 	if doc.AuthorizationEndpoint == "" || doc.TokenEndpoint == "" || doc.JWKSURI == "" {
 		return nil, fmt.Errorf("discovery metadata missing required OIDC endpoints: %w", ErrInvalidConfig)
+	}
+	if err := validateDiscoveryEndpoint("authorization_endpoint", doc.AuthorizationEndpoint); err != nil {
+		return nil, err
+	}
+	if err := validateDiscoveryEndpoint("token_endpoint", doc.TokenEndpoint); err != nil {
+		return nil, err
+	}
+	if err := validateDiscoveryEndpoint("jwks_uri", doc.JWKSURI); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(doc.UserInfoEndpoint) != "" {
+		if err := validateDiscoveryEndpoint("userinfo_endpoint", doc.UserInfoEndpoint); err != nil {
+			return nil, err
+		}
+	}
+	if strings.TrimSpace(doc.EndSessionEndpoint) != "" {
+		if err := validateDiscoveryEndpoint("end_session_endpoint", doc.EndSessionEndpoint); err != nil {
+			return nil, err
+		}
 	}
 	doc.FetchedAt = time.Now().UTC()
 	return &doc, nil

@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +30,7 @@ const (
 	DefaultRetentionDays = 90
 	maxMetadataStringLen = 200
 	maxMetadataEntries   = 32
+	maxAuditStateBytes   = 16 << 20
 )
 
 // Event represents a single immutable metadata-only audit record.
@@ -63,7 +63,7 @@ type Filter struct {
 }
 
 // Store is the persistence contract implemented by MemoryStore, FileStore,
-// and database-backed adapters (e.g. solum/server/auditpg).
+// and database-backed adapters (e.g. solum/pg/auditpg).
 type Store interface {
 	Record(ctx context.Context, ev Event) (Event, error)
 	List(ctx context.Context, f Filter) ([]Event, error)
@@ -197,7 +197,7 @@ func NewMemoryStore(filePath string, redactor *redact.Redactor) (*MemoryStore, e
 		redactor: redactor,
 	}
 	if s.filePath != "" {
-		raw, err := os.ReadFile(s.filePath)
+		raw, err := atomicfile.ReadFileNoFollow(s.filePath, maxAuditStateBytes)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("audit: read state file: %w", err)
 		}
@@ -265,14 +265,11 @@ func (s *MemoryStore) persistLocked() error {
 	if s.filePath == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(s.filePath), 0o700); err != nil {
-		return fmt.Errorf("audit: mkdir: %w", err)
-	}
 	data, err := json.Marshal(s.events)
 	if err != nil {
 		return fmt.Errorf("audit: encode state: %w", err)
 	}
-	if err := atomicfile.WriteFile(s.filePath, data, 0o600, 0o700); err != nil {
+	if err := atomicfile.WriteFile0600(s.filePath, data); err != nil {
 		return fmt.Errorf("audit: write state: %w", err)
 	}
 	return nil

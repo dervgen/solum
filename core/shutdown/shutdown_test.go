@@ -276,3 +276,62 @@ func TestShutdown_Timeout_Synctest(t *testing.T) {
 		}
 	})
 }
+
+func TestListenAndShutdownWithForce_SecondSignalCallsExitFunc(t *testing.T) {
+	m := NewManager()
+	exitCh := make(chan int, 1)
+	m.SetExitFunc(func(code int) {
+		exitCh <- code
+	})
+
+	inCleanup := make(chan struct{})
+	releaseCleanup := make(chan struct{})
+	m.Add("blocking-hook", func(_ context.Context) error {
+		close(inCleanup)
+		<-releaseCleanup
+		return nil
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		done <- m.ListenAndShutdownWithForce(2*time.Second, syscall.SIGUSR2)
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	p, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatalf("FindProcess: %v", err)
+	}
+	if err := p.Signal(syscall.SIGUSR2); err != nil {
+		t.Fatalf("first Signal(SIGUSR2): %v", err)
+	}
+
+	select {
+	case <-inCleanup:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cleanup did not start after first SIGUSR2")
+	}
+
+	if err := p.Signal(syscall.SIGUSR2); err != nil {
+		t.Fatalf("second Signal(SIGUSR2): %v", err)
+	}
+
+	select {
+	case code := <-exitCh:
+		if code != 1 {
+			t.Fatalf("expected force exit code 1, got %d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected injected exitFunc to be called on second SIGUSR2")
+	}
+
+	close(releaseCleanup)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ListenAndShutdownWithForce returned unexpected error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ListenAndShutdownWithForce did not finish after releasing cleanup")
+	}
+}

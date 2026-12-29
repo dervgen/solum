@@ -47,7 +47,7 @@ linters:
             - pkg: "go.uber.org/zap"
               desc: "use log/slog (solum/server/log)"
             - pkg: "gorm.io/gorm"
-              desc: "forbidden in solum; use pgx/v5 + solum/server/postgres"
+              desc: "forbidden in solum; use pgx/v5 + solum/pg/postgres"
             - pkg: "github.com/sourcegraph/conc"
               desc: "forbidden in solum"
     govet:

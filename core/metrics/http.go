@@ -30,8 +30,6 @@ type HTTPOptions struct {
 	TrustProxies    []*net.IPNet
 }
 
-const routeMCP = "/mcp"
-
 // HTTPMiddleware wraps next with panic recovery, W3C trace.Context correlation, RED metrics, and structured logging.
 func HTTPMiddleware(opts HTTPOptions) func(http.Handler) http.Handler {
 	basePath := httpx.NormalizeBasePath(opts.BasePath)
@@ -102,8 +100,6 @@ func HTTPMiddleware(opts HTTPOptions) func(http.Handler) http.Handler {
 						level = slog.LevelDebug
 					case statusCode >= 500:
 						level = slog.LevelError
-					case r.Method == http.MethodGet && route == routeMCP && statusCode == http.StatusMethodNotAllowed:
-						level = slog.LevelInfo
 					case statusCode >= 400:
 						level = slog.LevelWarn
 					}
@@ -166,8 +162,8 @@ func NormalizeRoute(basePath, rawPath string) string {
 	p := rawPath
 	if basePath != "" && (p == basePath || strings.HasPrefix(p, basePath+"/")) {
 		rest := strings.TrimPrefix(p, basePath)
-		if rest == "" || rest == "/" {
-			return routeMCP
+		if rest == "" {
+			return "/"
 		}
 		p = rest
 	}
@@ -175,21 +171,18 @@ func NormalizeRoute(basePath, rawPath string) string {
 		return "/other"
 	}
 	switch {
-	case p == routeMCP || p == "/healthz" || p == "/readyz" || p == "/metrics":
+	case p == "/" || p == "/health" || p == "/healthz" || p == "/ready" || p == "/readyz" || p == "/metrics":
 		return p
-	case p == "/console":
-		return "/console"
-	case strings.HasPrefix(p, "/console/"):
-		if strings.HasPrefix(p, "/console/assets/") {
-			return "/console/assets/*"
-		}
-		return "/console/*"
-	case p == "/oauth/register" || p == "/oauth/authorize" || p == "/oauth/authorize/done" || p == "/oauth/token" || p == "/oauth/revoke":
+	case strings.HasPrefix(p, "/assets/"):
+		return "/assets/*"
+	case p == "/oauth/register" || p == "/oauth/authorize" || p == "/oauth/token" || p == "/oauth/revoke":
 		return p
 	case strings.HasPrefix(p, "/oauth/"):
 		return "/oauth/*"
 	case strings.HasPrefix(p, "/api/v1/"):
 		return "/api/v1/*"
+	case strings.HasPrefix(p, "/api/"):
+		return "/api/*"
 	default:
 		return "/other"
 	}

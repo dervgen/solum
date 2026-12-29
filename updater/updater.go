@@ -56,7 +56,7 @@ type UpdateArtifact struct {
 	Size   int64  `json:"size,omitempty"`
 }
 
-// UpdateManifest is the Ed25519-signed release catalog fetched by graft-agent update.
+// UpdateManifest is the Ed25519-signed release catalog fetched by the self-updater.
 // Schema v2 adds monotonic seq, staged rollout_percent, min_from_version, urgency, and notes_url
 // while remaining backward-compatible with v1 manifests.
 type UpdateManifest struct {

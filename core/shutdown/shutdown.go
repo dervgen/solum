@@ -19,13 +19,38 @@ type cleanupEntry struct {
 
 // Manager collects named cleanup functions and executes them during shutdown.
 type Manager struct {
+	exitFunc func(int)
 	cleanups []cleanupEntry
 	mu       sync.Mutex
 }
 
 // NewManager creates a new shutdown Manager.
 func NewManager() *Manager {
-	return &Manager{}
+	return &Manager{
+		exitFunc: os.Exit,
+	}
+}
+
+// SetExitFunc overrides the exit function invoked when a second force-exit signal
+// arrives during ListenAndShutdownWithForce (defaults to os.Exit).
+func (m *Manager) SetExitFunc(fn func(int)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if fn == nil {
+		m.exitFunc = os.Exit
+		return
+	}
+	m.exitFunc = fn
+}
+
+func (m *Manager) forceExit() {
+	m.mu.Lock()
+	fn := m.exitFunc
+	m.mu.Unlock()
+	if fn == nil {
+		fn = os.Exit
+	}
+	fn(1)
 }
 
 // Add registers a named cleanup function. Cleanups are executed in reverse
@@ -141,7 +166,7 @@ func (m *Manager) ListenAndShutdownWithForce(timeout time.Duration, signals ...o
 		select {
 		case <-quit:
 			signal.Stop(quit)
-			os.Exit(1)
+			m.forceExit()
 		case <-done:
 		}
 	}()

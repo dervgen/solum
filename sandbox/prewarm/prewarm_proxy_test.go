@@ -3,14 +3,21 @@ package prewarm
 import (
 	"bufio"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/dervgen/solum/core/netguard"
 )
 
 func TestSSRFProxyBlocksLoopbackMetadataAndPrivateTargets(t *testing.T) {
@@ -41,6 +48,7 @@ func TestSSRFProxyBlocksLoopbackMetadataAndPrivateTargets(t *testing.T) {
 			},
 		},
 	}
+	defer udsClient.CloseIdleConnections()
 
 	blockedHTTP := []string{
 		localAPI.URL + "/local/v1/status",
@@ -141,6 +149,7 @@ func TestSSRFProxyForwardsPermittedUpstreamViaUDS(t *testing.T) {
 			},
 		},
 	}
+	defer udsClient.CloseIdleConnections()
 	resp, err := udsClient.Get("http://packages.example.com/pkg/v1")
 	if err != nil {
 		t.Fatalf("proxied GET failed: %v", err)
@@ -152,5 +161,150 @@ func TestSSRFProxyForwardsPermittedUpstreamViaUDS(t *testing.T) {
 	}
 	if proxy.AllowedCount() != 1 {
 		t.Fatalf("expected AllowedCount == 1, got %d", proxy.AllowedCount())
+	}
+}
+
+func TestSSRFProxy_NEG36907_BackgroundContextCloseNoLeakAndErrorsIs(t *testing.T) {
+	// StartSSRFProxy with context.Background() followed by Close() must exit cleanly with 0 leaked goroutines.
+	sockPath := filepath.Join(t.TempDir(), "proxy-bg.sock")
+	proxy, err := StartSSRFProxy(context.Background(), sockPath, SSRFProxyOptions{
+		AllowedPorts:       []int{80, 443},
+		SkipHostValidation: true,
+		DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+			if strings.HasPrefix(addr, "ssrf.example.com:") {
+				return nil, fmt.Errorf("dial policy denied: %w", netguard.ErrBlocked)
+			}
+			// Non-SSRF error whose text happens to include "blocked" must NOT be classified as SSRF 403.
+			return nil, errors.New("upstream connection blocked by remote firewall")
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartSSRFProxy: %v", err)
+	}
+	defer func() { _ = proxy.Close() }()
+
+	udsClient := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", sockPath)
+			},
+			Proxy: func(*http.Request) (*url.URL, error) {
+				return url.Parse("http://unix-proxy")
+			},
+		},
+	}
+	defer udsClient.CloseIdleConnections()
+
+	// 1. Wrapped netguard.ErrBlocked -> 403 Forbidden and BlockedCount++
+	respBlocked, err := udsClient.Get("http://ssrf.example.com/resource")
+	if err != nil {
+		t.Fatalf("GET ssrf.example.com: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, respBlocked.Body)
+	_ = respBlocked.Body.Close()
+	if respBlocked.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for netguard.ErrBlocked, got %d", respBlocked.StatusCode)
+	}
+	if proxy.BlockedCount() != 1 {
+		t.Fatalf("expected BlockedCount == 1, got %d", proxy.BlockedCount())
+	}
+
+	// 2. Unrelated error containing substring "blocked" -> 502 Bad Gateway (not 403)
+	respOther, err := udsClient.Get("http://other.example.com/resource")
+	if err != nil {
+		t.Fatalf("GET other.example.com: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, respOther.Body)
+	_ = respOther.Body.Close()
+	if respOther.StatusCode != http.StatusBadGateway {
+		t.Fatalf("expected 502 for non-netguard error containing 'blocked', got %d", respOther.StatusCode)
+	}
+	if proxy.BlockedCount() != 1 {
+		t.Fatalf("expected BlockedCount still 1 after non-SSRF 502, got %d", proxy.BlockedCount())
+	}
+
+	// 3. Explicit Close() with uncanceled context.Background() must exit all proxy goroutines.
+	udsClient.CloseIdleConnections()
+	if err := proxy.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestHelperBridgeChild(t *testing.T) {
+	if os.Getenv("SOLUM_PREWARM_BRIDGE_HELPER") != "1" {
+		return
+	}
+	u, err := url.Parse(os.Getenv("HTTP_PROXY"))
+	if err != nil || u.Host == "" {
+		t.Fatalf("missing HTTP_PROXY: %q", os.Getenv("HTTP_PROXY"))
+	}
+	conn, err := net.DialTimeout("tcp", u.Host, 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial bridge tcp: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = conn.Write([]byte("PING"))
+	buf := make([]byte, 16)
+	_, _ = conn.Read(buf)
+}
+
+func TestRunLocalTCPToUDSBridge_NEG36907_ActiveConnectionClosesCleanly(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+
+	udsPath := filepath.Join(t.TempDir(), "bridge.sock")
+	udsLn, err := net.Listen("unix", udsPath)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+
+	accepted := make(chan struct{})
+	stopSrv := make(chan struct{})
+	var srvWG sync.WaitGroup
+	srvWG.Add(1)
+	go func() {
+		defer srvWG.Done()
+		c, aErr := udsLn.Accept()
+		if aErr != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		buf := make([]byte, 4)
+		_, _ = io.ReadFull(c, buf)
+		close(accepted)
+		<-stopSrv
+	}()
+	defer func() {
+		close(stopSrv)
+		_ = udsLn.Close()
+		srvWG.Wait()
+	}()
+
+	t.Setenv("SOLUM_PREWARM_BRIDGE_HELPER", "1")
+	bridgeCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	runErrCh := make(chan error, 1)
+	go func() {
+		runErrCh <- RunLocalTCPToUDSBridge(bridgeCtx, udsPath, []string{exe, "-test.run=^TestHelperBridgeChild$"})
+	}()
+
+	select {
+	case <-accepted:
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for bridged TCP->UDS connection")
+	}
+
+	// Cancel while TCP<->UDS forwarding is actively blocked in io.Copy.
+	cancel()
+
+	select {
+	case <-runErrCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunLocalTCPToUDSBridge did not unwind active connections and exit promptly")
 	}
 }

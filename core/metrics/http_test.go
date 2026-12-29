@@ -100,17 +100,19 @@ func TestHTTPMiddlewareServiceNameAndAbortMetrics(t *testing.T) {
 
 func TestNormalizeRouteGeneric(t *testing.T) {
 	cases := map[string]string{
-		"/app":                  "/mcp",
-		"/app/mcp":              "/mcp",
-		"/app/healthz":          "/healthz",
-		"/app/readyz":           "/readyz",
-		"/app/metrics":          "/metrics",
-		"/app/console":          "/console",
-		"/app/console/assets/a": "/console/assets/*",
-		"/app/oauth/token":      "/oauth/token",
-		"/app/oauth/random":     "/oauth/*",
-		"/app/api/v1/foo/bar":   "/api/v1/*",
-		"/app/unknown":          "/other",
+		"/app":                "/",
+		"/app/":               "/",
+		"/app/health":         "/health",
+		"/app/healthz":        "/healthz",
+		"/app/ready":          "/ready",
+		"/app/readyz":         "/readyz",
+		"/app/metrics":        "/metrics",
+		"/app/assets/main.js": "/assets/*",
+		"/app/oauth/token":    "/oauth/token",
+		"/app/oauth/random":   "/oauth/*",
+		"/app/api/v1/foo/bar": "/api/v1/*",
+		"/app/api/v2/items":   "/api/*",
+		"/app/unknown":        "/other",
 	}
 	for raw, want := range cases {
 		if got := NormalizeRoute("/app", raw); got != want {
