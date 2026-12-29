@@ -56,6 +56,7 @@ type Config struct {
 	SkipPaths  []string
 	// DisableHMACWhenJWKS explicitly forces HMAC fallback off when JWKS is configured,
 	// overriding AllowHMACWhenJWKS if both are set (HMAC fallback is already off by default).
+	// Sunset window: scheduled for removal in solum/server@v0.4.0.
 	DisableHMACWhenJWKS bool
 	// AllowHMACWhenJWKS explicitly opts in to HMAC fallback when JWKS is also configured (default: false, fail-closed).
 	AllowHMACWhenJWKS    bool
