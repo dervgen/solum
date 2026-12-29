@@ -1,4 +1,14 @@
+github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
+github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/dervgen/solum/core v0.6.0 h1:LCaFNu5f2AAXfGtyt1Hz+gTZJ+4pU2KbdHXAiinVjfY=
 github.com/dervgen/solum/core v0.6.0/go.mod h1:YJ8oDKohon4h8kAaYjwig+dnmKCnQA/TgA3Y6Z6Q7xA=
-github.com/dervgen/solum/sandbox v0.3.0 h1:hzkM/x2UfikHHzM9GZBV+d0SRGhOmXg22pea+ZfNvqA=
-github.com/dervgen/solum/sandbox v0.3.0/go.mod h1:pao9tzxDUcnGQtTf1QaUmBHvuYkaaXRGDJMViuhnFxQ=
+github.com/dervgen/solum/sandbox v0.4.0 h1:igN8pOnbfJDLnNfJI5cLtAJSc9eF6Qa9zl/67GGguLM=
+github.com/dervgen/solum/sandbox v0.4.0/go.mod h1:IkaBQnDK6yjoGS7r/rE2Sl03t03OOXtxskYPQDusB+c=
+github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
+github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
+github.com/stretchr/testify v1.8.0 h1:pSgiaMZlXftHpm5L7V1+rVB+AZJydKsMxsQBIJw4PKk=
+github.com/stretchr/testify v1.8.0/go.mod h1:yNjHg4UonilssWZ8iaSj1OCr/vHnekPRkoO+kdMU+MU=
+go.uber.org/goleak v1.3.0 h1:2K3zAYmnTNqV73imy9J1T3WC+gmCePx2hEGkimedGto=
+go.uber.org/goleak v1.3.0/go.mod h1:CoHD4mav9JJNrW/WLlf7HGZPjdw8EucARQHekz1X6bE=
+gopkg.in/yaml.v3 v3.0.1 h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=
+gopkg.in/yaml.v3 v3.0.1/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=
