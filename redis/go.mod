@@ -3,7 +3,7 @@ module github.com/dervgen/solum/redis
 go 1.27.4
 
 require (
-	github.com/dervgen/solum/core v0.6.0
+	github.com/dervgen/solum/core v0.7.0
 	github.com/redis/go-redis/v9 v9.24.0
 	go.uber.org/goleak v1.3.0
 )
