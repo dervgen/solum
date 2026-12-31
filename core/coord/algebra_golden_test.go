@@ -456,12 +456,15 @@ func TestAlgebraGoldenV1_ALG_INV_05_AcosClampAndSlerpPoisonGuard(t *testing.T) {
 			}
 		})
 	}
-	if got := QuatSlerp(validQ, validQ, math.NaN()); got != (Quat{W: 1}) {
-		t.Fatalf("QuatSlerp(t=NaN) = %+v, want identity", got)
+	// PLAN-0415 D1-06 / NEG-415-07: non-finite t returns QuatNormalize(q0) (matching aether/tecton).
+	nonUnitQ0 := Quat{X: 2.0, Y: -4.0, Z: 2.0, W: 6.0}
+	wantNormQ0 := QuatNormalize(nonUnitQ0)
+	for _, badT := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		got := QuatSlerp(nonUnitQ0, validQ, badT)
+		assertQuatNear(t, "NEG-415-07_non_finite_t", got, wantNormQ0, tolF64)
 	}
-	if got := QuatSlerp(validQ, validQ, math.Inf(1)); got != (Quat{W: 1}) {
-		t.Fatalf("QuatSlerp(t=+Inf) = %+v, want identity", got)
-	}
+	assertQuatNear(t, "QuatSlerp(t=NaN)", QuatSlerp(validQ, validQ, math.NaN()), QuatNormalize(validQ), tolF64)
+	assertQuatNear(t, "QuatSlerp(t=+Inf)", QuatSlerp(validQ, validQ, math.Inf(1)), QuatNormalize(validQ), tolF64)
 }
 
 func TestAlgebraGoldenV1_ALG_INV_07_ExternalYawConversion(t *testing.T) {
