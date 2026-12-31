@@ -233,10 +233,11 @@ func QuatFromVectors(from, to Vec3) Quat {
 
 // QuatSlerp performs shortest-arc spherical linear interpolation between q0 and q1.
 // It negates q1 when dot(q0, q1) < 0, falls back to normalized lerp for nearly
-// identical orientations, and fails closed to identity [0, 0, 0, 1] on NaN, Inf,
-// or zero-length quaternion inputs.
+// identical orientations, fails closed to identity [0, 0, 0, 1] on NaN, Inf,
+// or zero-length quaternion inputs, and returns QuatNormalize(q0) on non-finite t
+// (aligned with aether::quat_slerp and @dervgen/tecton-math quatSlerp, PLAN-0415 D1-06).
 func QuatSlerp(q0, q1 Quat, t float64) Quat {
-	if !isFiniteQuat(q0) || !isFiniteQuat(q1) || !isFiniteFloat(t) {
+	if !isFiniteQuat(q0) || !isFiniteQuat(q1) {
 		return Quat{W: 1}
 	}
 	lenSq0 := q0.X*q0.X + q0.Y*q0.Y + q0.Z*q0.Z + q0.W*q0.W
@@ -248,6 +249,9 @@ func QuatSlerp(q0, q1 Quat, t float64) Quat {
 	inv1 := 1.0 / math.Sqrt(lenSq1)
 	a := Quat{X: q0.X * inv0, Y: q0.Y * inv0, Z: q0.Z * inv0, W: q0.W * inv0}
 	b := Quat{X: q1.X * inv1, Y: q1.Y * inv1, Z: q1.Z * inv1, W: q1.W * inv1}
+	if !isFiniteFloat(t) {
+		return a
+	}
 
 	cosTheta := a.X*b.X + a.Y*b.Y + a.Z*b.Z + a.W*b.W
 	if cosTheta < 0 {
