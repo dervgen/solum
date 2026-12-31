@@ -143,7 +143,7 @@ func TestRunRejectsProtectedConfigOverrides(t *testing.T) {
 	}
 
 	// Benign config override must still succeed.
-	res, err := Run(ctx, Options{ConfigArgs: []string{"-c", "user.name=GraftTest"}}, "--version")
+	res, err := Run(ctx, Options{ConfigArgs: []string{"-c", "user.name=SolumTest"}}, "--version")
 	if err != nil || !strings.Contains(strings.ToLower(res.Stdout), "git version") {
 		t.Fatalf("expected benign ConfigArgs to succeed, got stdout=%q err=%v", res.Stdout, err)
 	}

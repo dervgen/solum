@@ -18,7 +18,7 @@ Solum is Go's counterpart to `aether` (C++20 Layer 0) and `tecton` (TypeScript/R
 
 | Module | Import Path | External Dependencies | Role |
 |---|---|---|---|
-| `core` | `github.com/dervgen/solum/core` | **0 (Go stdlib only)** | Atomic files, audit, authcontract, backoff, clock, coord, deviceauth, diskfree, envelope, errors, gitx, grafana, health, httpmw, httpx, i18n, lasset, leasefsm, loki, metrics, netguard, netprobe, nodelabels, pool, pprof, reconcile, redact, runtimeguard, shutdown, spa, trace, uuidv7, vfs, worktree |
+| `core` | `github.com/dervgen/solum/core` | **0 (Go stdlib only)** | Atomic files, audit, authcontract, backoff, clock, coord, deviceauth, diskfree, envelope, errors, gitx, grafana, health, httpmw, httpx, i18n, lasset, leasefsm, loki, metrics, netguard, netprobe, nodelabels, pool, pprof, procgroup, reconcile, redact, runtimeguard, shutdown, spa, trace, uuidv7, vfs, worktree |
 | `otel` | `github.com/dervgen/solum/otel` | OpenTelemetry SDK + OTLP gRPC + `google.golang.org/grpc` (**0 Gin**) | OpenTelemetry Trace/Metric provider lifecycle, OTLP gRPC exporters, and W3C `traceparent` propagation |
 | `pg` | `github.com/dervgen/solum/pg` | `solum/core` + `pgx/v5` | PostgreSQL pool helper (`postgres`), transactional retries, advisory-locked `migrate`, `auditpg`, and `pgtest` |
 | `redis` | `github.com/dervgen/solum/redis` | `solum/core` + `go-redis/v9` (**0 `solum/server`**) | Redis client lifecycle, distributed locks, cache, `revocation` checker, `oidcstate`, and `redistest` |
