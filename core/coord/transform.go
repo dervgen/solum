@@ -65,10 +65,11 @@ func Cross(a, b Vec3) Vec3 {
 	}
 }
 
-// Normalize returns the unit vector along v, or the zero vector if v has zero length.
+// Normalize returns the unit vector along v, or the zero vector if v has zero
+// length or contains non-finite components.
 func Normalize(v Vec3) Vec3 {
 	length := math.Sqrt(v.X*v.X + v.Y*v.Y + v.Z*v.Z)
-	if length == 0 {
+	if length == 0 || math.IsNaN(length) || math.IsInf(length, 0) {
 		return Vec3{}
 	}
 	inv := 1.0 / length
@@ -375,13 +376,8 @@ func TransformNormal(bt BasisTransform, n Vec3) Vec3 {
 // linear matrix m (including non-uniform and negative scales):
 // n' = normalize(sign(det(m)) * cof(m) * n).
 func TransformNormalAffine(m Mat3, n Vec3) Vec3 {
-	det := m.Det()
-	if det == 0 {
-		return Vec3{}
-	}
-	s := detSign(det)
-	v := m.Cofactor().MulVec3(n)
-	return Normalize(Vec3{X: v.X * s, Y: v.Y * s, Z: v.Z * s})
+	nm := NormalMat3(m)
+	return Normalize(nm.MulVec3(n))
 }
 
 // TransformTangent transforms 4D tangent t from bt's source space to Canonical space.
@@ -632,20 +628,17 @@ func OrthoRHZO(left, right, bottom, top, zNear, zFar float64) Mat4 {
 // EulerToQuatXYZW converts right-handed Euler angles (rx, ry, rz in radians) into a
 // Hamilton quaternion in canonical XYZW layout using the specified rotation order:
 //   - "XYZ": extrinsic X-Y-Z (intrinsic Z-Y-X), R_z * R_y * R_x
-//   - "YXZ": camera/DCC default Y-X-Z, R_y * R_x * R_z
+//   - "YXZ": camera/DCC default intrinsic Y-X-Z, R_y * R_x * R_z
+//
+// For new call sites, prefer EulerToQuat with explicit (EulerOrder, EulerMode) or
+// named helpers such as EulerYXZIntrinsicToQuat and EulerXYZExtrinsicToQuat.
 func EulerToQuatXYZW(rx, ry, rz float64, order string) (Quat, error) {
-	sx, cx := math.Sincos(rx * 0.5)
-	sy, cy := math.Sincos(ry * 0.5)
-	sz, cz := math.Sincos(rz * 0.5)
-	qx := Quat{X: sx, W: cx}
-	qy := Quat{Y: sy, W: cy}
-	qz := Quat{Z: sz, W: cz}
-
+	angles := Vec3{X: rx, Y: ry, Z: rz}
 	switch order {
 	case "XYZ":
-		return quatMul(quatMul(qz, qy), qx), nil
+		return EulerToQuat(angles, EulerXYZ, EulerExtrinsic), nil
 	case "YXZ":
-		return quatMul(quatMul(qy, qx), qz), nil
+		return EulerToQuat(angles, EulerYXZ, EulerIntrinsic), nil
 	default:
 		return Quat{}, fmt.Errorf("%w: unsupported euler order %q", ErrInvalidConvention, order)
 	}
