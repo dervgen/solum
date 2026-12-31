@@ -1,0 +1,1052 @@
+{
+  "schema_version": "1.0.0",
+  "contract_id": "DERVGEN-MATH-ALGEBRA-GOLDEN-V1",
+  "plan_id": "PLAN-0405",
+  "aligned_contract": "schemas/coordinate_system_contract.v2.json",
+  "tolerances": {
+    "float64": 1e-11,
+    "float32": 1e-05
+  },
+  "ALG_INV_01_oblique_trs_and_reflection_normal": {
+    "case_id": "OBL-TRS-001",
+    "translation": [
+      1.25,
+      -2.5,
+      3.75
+    ],
+    "rotation_xyzw": [
+      0.08,
+      -0.2,
+      0.56,
+      0.8
+    ],
+    "scale": [
+      -2.0,
+      0.5,
+      3.0
+    ],
+    "expected_det3": -3.0,
+    "expected_sign_det3": -1,
+    "expected_mat4_col_major": [
+      -0.5855999999999999,
+      -1.7280000000000002,
+      -0.8192000000000002,
+      0.0,
+      -0.4640000000000001,
+      0.17999999999999994,
+      -0.048000000000000015,
+      0.0,
+      -0.6912000000000001,
+      -1.056,
+      2.7216,
+      0.0,
+      1.25,
+      -2.5,
+      3.75,
+      1.0
+    ],
+    "expected_normal_mat3_signed_cofactor_col_major": [
+      -0.4391999999999998,
+      -1.296,
+      -0.6144000000000001,
+      -5.568000000000001,
+      2.16,
+      -0.5760000000000005,
+      -0.2304,
+      -0.35200000000000015,
+      0.9072000000000002
+    ],
+    "expected_normal_mat3_inv_transpose_col_major": [
+      -0.14639999999999995,
+      -0.432,
+      -0.2048,
+      -1.8560000000000005,
+      0.7200000000000001,
+      -0.19200000000000017,
+      -0.0768,
+      -0.11733333333333339,
+      0.30240000000000006
+    ],
+    "input_point": [
+      0.75,
+      -1.5,
+      2.25
+    ],
+    "expected_world_point": [
+      -0.0484,
+      -6.442,
+      9.331199999999999
+    ],
+    "input_normal": [
+      0.36,
+      -0.48,
+      0.8
+    ],
+    "expected_world_normal": [
+      0.767163556429437,
+      -0.5876540899714908,
+      0.25714343901083103
+    ]
+  },
+  "ALG_INV_02_euler_6x2_and_gimbal_lock": {
+    "oblique_6x2_cases": [
+      {
+        "case_id": "OBL-EULER-XYZ-INTRINSIC",
+        "order": "XYZ",
+        "mode": "Intrinsic",
+        "input_angles_xyz_rad": [
+          -0.5676,
+          1.287,
+          0.7194
+        ],
+        "expected_quat_xyzw": [
+          -0.006921382677701315,
+          0.6179838862535376,
+          0.11307937130020759,
+          0.7779852611580462
+        ],
+        "expected_roundtrip_angles_xyz_rad": [
+          -0.5676000000000003,
+          1.2870000000000004,
+          0.7194000000000006
+        ]
+      },
+      {
+        "case_id": "OBL-EULER-XYZ-EXTRINSIC",
+        "order": "XYZ",
+        "mode": "Extrinsic",
+        "input_angles_xyz_rad": [
+          -0.5676,
+          1.287,
+          0.7194
+        ],
+        "expected_quat_xyzw": [
+          -0.41241653901997305,
+          0.460287505315953,
+          0.4275820860755183,
+          0.6597132486619559
+        ],
+        "expected_roundtrip_angles_xyz_rad": [
+          -0.5676000000000003,
+          1.2870000000000001,
+          0.7193999999999998
+        ]
+      },
+      {
+        "case_id": "OBL-EULER-XZY-INTRINSIC",
+        "order": "XZY",
+        "mode": "Intrinsic",
+        "input_angles_xyz_rad": [
+          -0.5676,
+          1.287,
+          0.7194
+        ],
+        "expected_quat_xyzw": [
+          -0.41241653901997305,
+          0.6179838862535376,
+          0.11307937130020759,
+          0.6597132486619559
+        ],
+        "expected_roundtrip_angles_xyz_rad": [
+          -0.5676,
+          1.2870000000000004,
+          0.7194000000000002
+        ]
+      },
+      {
+        "case_id": "OBL-EULER-XZY-EXTRINSIC",
+        "order": "XZY",
+        "mode": "Extrinsic",
+        "input_angles_xyz_rad": [
+          -0.5676,
+          1.287,
+          0.7194
+        ],
+        "expected_quat_xyzw": [
+          -0.006921382677701315,
+          0.460287505315953,
+          0.4275820860755183,
+          0.7779852611580462
+        ],
+        "expected_roundtrip_angles_xyz_rad": [
+          -0.5676,
+          1.287,
+          0.7193999999999998
+        ]
+      },
+      {
+        "case_id": "OBL-EULER-YXZ-INTRINSIC",
+        "order": "YXZ",
+        "mode": "Intrinsic",
+        "input_angles_xyz_rad": [
+          -0.5676,
+          1.287,
+          0.7194
+        ],
+        "expected_quat_xyzw": [
+          -0.006921382677701315,
+          0.6179838862535376,
+          0.4275820860755183,
+          0.6597132486619559
+        ],
+        "expected_roundtrip_angles_xyz_rad": [
+          -0.5676,
+          1.2870000000000004,
+          0.7194
+        ]
+      },
+      {
+        "case_id": "OBL-EULER-YXZ-EXTRINSIC",
+        "order": "YXZ",
+        "mode": "Extrinsic",
+        "input_angles_xyz_rad": [
+          -0.5676,
+          1.287,
+          0.7194
+        ],
+        "expected_quat_xyzw": [
+          -0.41241653901997305,
+          0.460287505315953,
+          0.11307937130020759,
+          0.7779852611580462
+        ],
+        "expected_roundtrip_angles_xyz_rad": [
+          -0.5676000000000001,
+          1.287,
+          0.7194000000000002
+        ]
+      },
+      {
+        "case_id": "OBL-EULER-YZX-INTRINSIC",
+        "order": "YZX",
+        "mode": "Intrinsic",
+        "input_angles_xyz_rad": [
+          -0.5676,
+          1.287,
+          0.7194
+        ],
+        "expected_quat_xyzw": [
+          -0.006921382677701315,
+          0.460287505315953,
+          0.4275820860755183,
+          0.7779852611580462
+        ],
+        "expected_roundtrip_angles_xyz_rad": [
+          -0.5676,
+          1.287,
+          0.7193999999999998
+        ]
+      },
+      {
+        "case_id": "OBL-EULER-YZX-EXTRINSIC",
+        "order": "YZX",
+        "mode": "Extrinsic",
+        "input_angles_xyz_rad": [
+          -0.5676,
+          1.287,
+          0.7194
+        ],
+        "expected_quat_xyzw": [
+          -0.41241653901997305,
+          0.6179838862535376,
+          0.11307937130020759,
+          0.6597132486619559
+        ],
+        "expected_roundtrip_angles_xyz_rad": [
+          -0.5676,
+          1.2870000000000004,
+          0.7194000000000002
+        ]
+      },
+      {
+        "case_id": "OBL-EULER-ZXY-INTRINSIC",
+        "order": "ZXY",
+        "mode": "Intrinsic",
+        "input_angles_xyz_rad": [
+          -0.5676,
+          1.287,
+          0.7194
+        ],
+        "expected_quat_xyzw": [
+          -0.41241653901997305,
+          0.460287505315953,
+          0.11307937130020759,
+          0.7779852611580462
+        ],
+        "expected_roundtrip_angles_xyz_rad": [
+          -0.5676000000000001,
+          1.287,
+          0.7194000000000002
+        ]
+      },
+      {
+        "case_id": "OBL-EULER-ZXY-EXTRINSIC",
+        "order": "ZXY",
+        "mode": "Extrinsic",
+        "input_angles_xyz_rad": [
+          -0.5676,
+          1.287,
+          0.7194
+        ],
+        "expected_quat_xyzw": [
+          -0.006921382677701315,
+          0.6179838862535376,
+          0.4275820860755183,
+          0.6597132486619559
+        ],
+        "expected_roundtrip_angles_xyz_rad": [
+          -0.5676,
+          1.2870000000000004,
+          0.7194
+        ]
+      },
+      {
+        "case_id": "OBL-EULER-ZYX-INTRINSIC",
+        "order": "ZYX",
+        "mode": "Intrinsic",
+        "input_angles_xyz_rad": [
+          -0.5676,
+          1.287,
+          0.7194
+        ],
+        "expected_quat_xyzw": [
+          -0.41241653901997305,
+          0.460287505315953,
+          0.4275820860755183,
+          0.6597132486619559
+        ],
+        "expected_roundtrip_angles_xyz_rad": [
+          -0.5676000000000003,
+          1.2870000000000001,
+          0.7193999999999998
+        ]
+      },
+      {
+        "case_id": "OBL-EULER-ZYX-EXTRINSIC",
+        "order": "ZYX",
+        "mode": "Extrinsic",
+        "input_angles_xyz_rad": [
+          -0.5676,
+          1.287,
+          0.7194
+        ],
+        "expected_quat_xyzw": [
+          -0.006921382677701315,
+          0.6179838862535376,
+          0.11307937130020759,
+          0.7779852611580462
+        ],
+        "expected_roundtrip_angles_xyz_rad": [
+          -0.5676000000000003,
+          1.2870000000000004,
+          0.7194000000000006
+        ]
+      }
+    ],
+    "gimbal_lock_cases": [
+      {
+        "case_id": "SING-GIMBAL-YXZ-POS",
+        "order": "YXZ",
+        "mode": "Intrinsic",
+        "input_angles_xyz_rad": [
+          1.5707963267948966,
+          0.6435011087932844,
+          0.0
+        ],
+        "expected_quat_xyzw": [
+          0.6708203932499368,
+          0.223606797749979,
+          -0.22360679774997896,
+          0.6708203932499369
+        ],
+        "expected_extracted_angles_xyz_rad": [
+          1.5707963267948966,
+          0.6435011087932845,
+          0.0
+        ]
+      },
+      {
+        "case_id": "SING-GIMBAL-YXZ-NEG",
+        "order": "YXZ",
+        "mode": "Intrinsic",
+        "input_angles_xyz_rad": [
+          -1.5707963267948966,
+          -0.6435011087932844,
+          0.0
+        ],
+        "expected_quat_xyzw": [
+          -0.6708203932499368,
+          -0.223606797749979,
+          -0.22360679774997896,
+          0.6708203932499369
+        ],
+        "expected_extracted_angles_xyz_rad": [
+          -1.5707963267948966,
+          -0.6435011087932845,
+          0.0
+        ]
+      },
+      {
+        "case_id": "SING-GIMBAL-XYZ-EXT-POS",
+        "order": "XYZ",
+        "mode": "Extrinsic",
+        "input_angles_xyz_rad": [
+          0.0,
+          1.5707963267948966,
+          0.6435011087932844
+        ],
+        "expected_quat_xyzw": [
+          -0.22360679774997896,
+          0.6708203932499368,
+          0.223606797749979,
+          0.6708203932499369
+        ],
+        "expected_extracted_angles_xyz_rad": [
+          0.0,
+          1.5707963267948966,
+          0.6435011087932845
+        ]
+      },
+      {
+        "case_id": "SING-GIMBAL-XYZ-INT-POS",
+        "order": "XYZ",
+        "mode": "Intrinsic",
+        "input_angles_xyz_rad": [
+          0.6435011087932844,
+          1.5707963267948966,
+          0.0
+        ],
+        "expected_quat_xyzw": [
+          0.223606797749979,
+          0.6708203932499368,
+          0.22360679774997896,
+          0.6708203932499369
+        ],
+        "expected_extracted_angles_xyz_rad": [
+          0.6435011087932845,
+          1.5707963267948966,
+          0.0
+        ]
+      }
+    ]
+  },
+  "ALG_INV_03_decompose_trs_shear_and_reflection": {
+    "cases": [
+      {
+        "case_id": "SING-TRS-SHEAR-POS-001",
+        "matrix_col_major": [
+          0.5855999999999999,
+          0.43200000000000005,
+          1.2288000000000001,
+          0.0,
+          -1.8560000000000003,
+          0.17999999999999994,
+          -0.2880000000000001,
+          0.0,
+          -0.4608000000000001,
+          -0.17600000000000002,
+          2.7216,
+          0.0,
+          2.5,
+          0.125,
+          -0.25,
+          1.0
+        ],
+        "expected_translation": [
+          2.5,
+          0.125,
+          -0.25
+        ],
+        "expected_quat_xyzw": [
+          0.42772481307527394,
+          -0.34915216759047574,
+          0.416012827308294,
+          0.7225493586334113
+        ],
+        "expected_scale": [
+          1.4281109200618836,
+          1.627628743789437,
+          1.2906365618161018
+        ]
+      },
+      {
+        "case_id": "SING-TRS-NEG-001",
+        "matrix_col_major": [
+          -0.5855999999999999,
+          0.43200000000000005,
+          1.2288000000000001,
+          0.0,
+          1.8560000000000003,
+          0.17999999999999994,
+          -0.2880000000000001,
+          0.0,
+          0.4608000000000001,
+          -0.17600000000000002,
+          2.7216,
+          0.0,
+          -2.0,
+          2.625,
+          -1.75,
+          1.0
+        ],
+        "expected_translation": [
+          -2.0,
+          2.625,
+          -1.75
+        ],
+        "expected_quat_xyzw": [
+          0.42772481307527394,
+          0.34915216759047574,
+          -0.416012827308294,
+          0.7225493586334113
+        ],
+        "expected_scale": [
+          -1.4281109200618836,
+          1.627628743789437,
+          1.2906365618161018
+        ]
+      },
+      {
+        "case_id": "SING-TRS-OBL-MIRROR-001",
+        "matrix_col_major": [
+          -0.5855999999999999,
+          -1.7280000000000002,
+          -0.8192000000000002,
+          0.0,
+          -0.4640000000000001,
+          0.17999999999999994,
+          -0.048000000000000015,
+          0.0,
+          -0.6912000000000001,
+          -1.056,
+          2.7216,
+          0.0,
+          1.25,
+          -2.5,
+          3.75,
+          1.0
+        ],
+        "expected_translation": [
+          1.25,
+          -2.5,
+          3.75
+        ],
+        "expected_quat_xyzw": [
+          0.08000000000000003,
+          -0.20000000000000004,
+          0.56,
+          0.8
+        ],
+        "expected_scale": [
+          -2.0,
+          0.5,
+          3.0
+        ]
+      }
+    ]
+  },
+  "ALG_INV_04_quat_from_vectors_180_and_zero_normalize": {
+    "antiparallel_cases": [
+      {
+        "case_id": "SING-QUAT-180-001",
+        "from": [
+          0.36,
+          0.48,
+          0.8
+        ],
+        "to": [
+          -0.36,
+          -0.48,
+          -0.8
+        ],
+        "expected_w": 0.0,
+        "expected_norm": 1.0
+      },
+      {
+        "case_id": "SING-QUAT-180-X-AXIS",
+        "from": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "to": [
+          -1.0,
+          0.0,
+          0.0
+        ],
+        "expected_w": 0.0,
+        "expected_norm": 1.0
+      }
+    ],
+    "general_oblique_case": {
+      "case_id": "OBL-QUAT-FROM-VECTORS-001",
+      "from": [
+        0.36,
+        0.48,
+        0.8
+      ],
+      "to": [
+        -0.48,
+        0.8,
+        0.36
+      ],
+      "expected_quat_xyzw": [
+        -0.2698100046957824,
+        -0.2966062037922813,
+        0.2993782243884708,
+        0.8657944328765345
+      ]
+    },
+    "zero_normalize_case": {
+      "case_id": "SING-VEC3-ZERO-NORM-001",
+      "input_vec3": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "expected_vec3": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "ALG_INV_05_acos_clamp_and_slerp_poison_guard": {
+    "acos_drift_cases": [
+      {
+        "case_id": "SING-ACOS-DRIFT-POS",
+        "input_dot": 1.00000024,
+        "expected_rad": 0.0
+      },
+      {
+        "case_id": "SING-ACOS-DRIFT-NEG",
+        "input_dot": -1.00000024,
+        "expected_rad": 3.141592653589793
+      }
+    ],
+    "slerp_shortest_arc_case": {
+      "case_id": "SING-SLERP-SHORTEST-001",
+      "q0_xyzw": [
+        0.08,
+        -0.2,
+        0.56,
+        0.8
+      ],
+      "q1_xyzw": [
+        -0.36,
+        0.48,
+        -0.64,
+        -0.48
+      ],
+      "t": 0.375,
+      "expected_quat_xyzw": [
+        0.19183163724442254,
+        -0.3157621728959349,
+        0.6095457226051763,
+        0.7013906794176092
+      ]
+    },
+    "slerp_poison_cases": [
+      {
+        "case_id": "SING-SLERP-NAN-001",
+        "fault_kind": "NaN",
+        "hex_f32_bit_pattern": "0x7fc00000",
+        "expected_fallback_quat_xyzw": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      {
+        "case_id": "SING-SLERP-INF-001",
+        "fault_kind": "+Inf",
+        "hex_f32_bit_pattern": "0x7f800000",
+        "expected_fallback_quat_xyzw": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      {
+        "case_id": "SING-SLERP-ZERO-001",
+        "fault_kind": "ZeroQuat",
+        "hex_f32_bit_pattern": "0x00000000",
+        "expected_fallback_quat_xyzw": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      }
+    ]
+  },
+  "ALG_INV_06_aabb_empty_arvo_and_neg_zero_ray": {
+    "empty_sentinel": {
+      "case_id": "SING-AABB-EMPTY-001",
+      "min_hex_f32": "0x7f800000",
+      "max_hex_f32": "0xff800000",
+      "single_point_insert": [
+        1.25,
+        -2.5,
+        3.75
+      ],
+      "expected_min_after_insert": [
+        1.25,
+        -2.5,
+        3.75
+      ],
+      "expected_max_after_insert": [
+        1.25,
+        -2.5,
+        3.75
+      ]
+    },
+    "arvo_transform_case": {
+      "case_id": "SING-AABB-ARVO-001",
+      "input_min": [
+        -1.5,
+        0.25,
+        -2.0
+      ],
+      "input_max": [
+        2.5,
+        3.75,
+        1.0
+      ],
+      "matrix_col_major": [
+        -0.5855999999999999,
+        -1.7280000000000002,
+        -0.8192000000000002,
+        0.0,
+        -0.4640000000000001,
+        0.17999999999999994,
+        -0.048000000000000015,
+        0.0,
+        -0.6912000000000001,
+        -1.056,
+        2.7216,
+        0.0,
+        1.25,
+        -2.5,
+        3.75,
+        1.0
+      ],
+      "expected_min": [
+        -2.6452,
+        -7.831,
+        -3.9212000000000007
+      ],
+      "expected_max": [
+        3.3948,
+        2.8790000000000004,
+        7.6884
+      ]
+    },
+    "neg_zero_ray_slab_cases": [
+      {
+        "case_id": "SING-RAY-NEGZERO-HIT",
+        "box_min": [
+          -1.0,
+          -1.0,
+          -1.0
+        ],
+        "box_max": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "ray_origin": [
+          0.25,
+          -0.5,
+          5.0
+        ],
+        "ray_dir_hex_f32": [
+          "0x80000000",
+          "0x80000000",
+          "0xbf800000"
+        ],
+        "expected_hit": true,
+        "expected_t_near": 4.0,
+        "expected_t_far": 6.0
+      },
+      {
+        "case_id": "SING-RAY-NEGZERO-MISS",
+        "box_min": [
+          -1.0,
+          -1.0,
+          -1.0
+        ],
+        "box_max": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "ray_origin": [
+          2.0,
+          0.0,
+          5.0
+        ],
+        "ray_dir_hex_f32": [
+          "0x80000000",
+          "0x00000000",
+          "0xbf800000"
+        ],
+        "expected_hit": false
+      }
+    ]
+  },
+  "ALG_INV_07_external_yaw_conversion": {
+    "case_id": "EXT-YAW-CONV-001",
+    "cases": [
+      {
+        "case_id": "EXT-YAW-DervGenCanonical-oblique_pos",
+        "preset": "DervGenCanonical",
+        "handedness": "RightHanded",
+        "det": 1,
+        "src_yaw_rad": 0.6435011087932844,
+        "expected_canonical_yaw_rad": 0.6435011087932844,
+        "expected_roundtrip_src_yaw_rad": 0.6435011087932844
+      },
+      {
+        "case_id": "EXT-YAW-DervGenCanonical-oblique_neg",
+        "preset": "DervGenCanonical",
+        "handedness": "RightHanded",
+        "det": 1,
+        "src_yaw_rad": -1.1071487177940904,
+        "expected_canonical_yaw_rad": -1.1071487177940904,
+        "expected_roundtrip_src_yaw_rad": -1.1071487177940904
+      },
+      {
+        "case_id": "EXT-YAW-BlenderZUp-oblique_pos",
+        "preset": "BlenderZUp",
+        "handedness": "RightHanded",
+        "det": 1,
+        "src_yaw_rad": 0.6435011087932844,
+        "expected_canonical_yaw_rad": 0.6435011087932844,
+        "expected_roundtrip_src_yaw_rad": 0.6435011087932844
+      },
+      {
+        "case_id": "EXT-YAW-BlenderZUp-oblique_neg",
+        "preset": "BlenderZUp",
+        "handedness": "RightHanded",
+        "det": 1,
+        "src_yaw_rad": -1.1071487177940904,
+        "expected_canonical_yaw_rad": -1.1071487177940904,
+        "expected_roundtrip_src_yaw_rad": -1.1071487177940904
+      },
+      {
+        "case_id": "EXT-YAW-UnrealLHZUpCm-oblique_pos",
+        "preset": "UnrealLHZUpCm",
+        "handedness": "LeftHanded",
+        "det": -1,
+        "src_yaw_rad": 0.6435011087932844,
+        "expected_canonical_yaw_rad": -0.6435011087932844,
+        "expected_roundtrip_src_yaw_rad": 0.6435011087932844
+      },
+      {
+        "case_id": "EXT-YAW-UnrealLHZUpCm-oblique_neg",
+        "preset": "UnrealLHZUpCm",
+        "handedness": "LeftHanded",
+        "det": -1,
+        "src_yaw_rad": -1.1071487177940904,
+        "expected_canonical_yaw_rad": 1.1071487177940904,
+        "expected_roundtrip_src_yaw_rad": -1.1071487177940904
+      },
+      {
+        "case_id": "EXT-YAW-UnityLHYUp-oblique_pos",
+        "preset": "UnityLHYUp",
+        "handedness": "LeftHanded",
+        "det": -1,
+        "src_yaw_rad": 0.6435011087932844,
+        "expected_canonical_yaw_rad": -0.6435011087932844,
+        "expected_roundtrip_src_yaw_rad": 0.6435011087932844
+      },
+      {
+        "case_id": "EXT-YAW-UnityLHYUp-oblique_neg",
+        "preset": "UnityLHYUp",
+        "handedness": "LeftHanded",
+        "det": -1,
+        "src_yaw_rad": -1.1071487177940904,
+        "expected_canonical_yaw_rad": 1.1071487177940904,
+        "expected_roundtrip_src_yaw_rad": -1.1071487177940904
+      },
+      {
+        "case_id": "EXT-YAW-OpenCV-oblique_pos",
+        "preset": "OpenCV",
+        "handedness": "RightHanded",
+        "det": 1,
+        "src_yaw_rad": 0.6435011087932844,
+        "expected_canonical_yaw_rad": 0.6435011087932844,
+        "expected_roundtrip_src_yaw_rad": 0.6435011087932844
+      },
+      {
+        "case_id": "EXT-YAW-OpenCV-oblique_neg",
+        "preset": "OpenCV",
+        "handedness": "RightHanded",
+        "det": 1,
+        "src_yaw_rad": -1.1071487177940904,
+        "expected_canonical_yaw_rad": -1.1071487177940904,
+        "expected_roundtrip_src_yaw_rad": -1.1071487177940904
+      },
+      {
+        "case_id": "EXT-YAW-VulkanNDC-oblique_pos",
+        "preset": "VulkanNDC",
+        "handedness": "RightHanded",
+        "det": 1,
+        "src_yaw_rad": 0.6435011087932844,
+        "expected_canonical_yaw_rad": 0.6435011087932844,
+        "expected_roundtrip_src_yaw_rad": 0.6435011087932844
+      },
+      {
+        "case_id": "EXT-YAW-VulkanNDC-oblique_neg",
+        "preset": "VulkanNDC",
+        "handedness": "RightHanded",
+        "det": 1,
+        "src_yaw_rad": -1.1071487177940904,
+        "expected_canonical_yaw_rad": -1.1071487177940904,
+        "expected_roundtrip_src_yaw_rad": -1.1071487177940904
+      },
+      {
+        "case_id": "EXT-YAW-DirectX-oblique_pos",
+        "preset": "DirectX",
+        "handedness": "LeftHanded",
+        "det": -1,
+        "src_yaw_rad": 0.6435011087932844,
+        "expected_canonical_yaw_rad": -0.6435011087932844,
+        "expected_roundtrip_src_yaw_rad": 0.6435011087932844
+      },
+      {
+        "case_id": "EXT-YAW-DirectX-oblique_neg",
+        "preset": "DirectX",
+        "handedness": "LeftHanded",
+        "det": -1,
+        "src_yaw_rad": -1.1071487177940904,
+        "expected_canonical_yaw_rad": 1.1071487177940904,
+        "expected_roundtrip_src_yaw_rad": -1.1071487177940904
+      },
+      {
+        "case_id": "EXT-YAW-WoW-oblique_pos",
+        "preset": "WoW",
+        "handedness": "RightHanded",
+        "det": 1,
+        "src_yaw_rad": 0.6435011087932844,
+        "expected_canonical_yaw_rad": 0.6435011087932844,
+        "expected_roundtrip_src_yaw_rad": 0.6435011087932844
+      },
+      {
+        "case_id": "EXT-YAW-WoW-oblique_neg",
+        "preset": "WoW",
+        "handedness": "RightHanded",
+        "det": 1,
+        "src_yaw_rad": -1.1071487177940904,
+        "expected_canonical_yaw_rad": -1.1071487177940904,
+        "expected_roundtrip_src_yaw_rad": -1.1071487177940904
+      },
+      {
+        "case_id": "EXT-YAW-OpenUSDDefaultCm-oblique_pos",
+        "preset": "OpenUSDDefaultCm",
+        "handedness": "RightHanded",
+        "det": 1,
+        "src_yaw_rad": 0.6435011087932844,
+        "expected_canonical_yaw_rad": 0.6435011087932844,
+        "expected_roundtrip_src_yaw_rad": 0.6435011087932844
+      },
+      {
+        "case_id": "EXT-YAW-OpenUSDDefaultCm-oblique_neg",
+        "preset": "OpenUSDDefaultCm",
+        "handedness": "RightHanded",
+        "det": 1,
+        "src_yaw_rad": -1.1071487177940904,
+        "expected_canonical_yaw_rad": -1.1071487177940904,
+        "expected_roundtrip_src_yaw_rad": -1.1071487177940904
+      },
+      {
+        "case_id": "EXT-YAW-Gltf2Asset-oblique_pos",
+        "preset": "Gltf2Asset",
+        "handedness": "RightHanded",
+        "det": 1,
+        "src_yaw_rad": 0.6435011087932844,
+        "expected_canonical_yaw_rad": 0.6435011087932844,
+        "expected_roundtrip_src_yaw_rad": 0.6435011087932844
+      },
+      {
+        "case_id": "EXT-YAW-Gltf2Asset-oblique_neg",
+        "preset": "Gltf2Asset",
+        "handedness": "RightHanded",
+        "det": 1,
+        "src_yaw_rad": -1.1071487177940904,
+        "expected_canonical_yaw_rad": -1.1071487177940904,
+        "expected_roundtrip_src_yaw_rad": -1.1071487177940904
+      }
+    ]
+  },
+  "ALG_INV_08_wgsl_mat3x3_48b_layout": {
+    "case_id": "LAYOUT-WGSL-001",
+    "struct_name": "DrawUniform",
+    "total_bytes": 64,
+    "total_f32_slots": 16,
+    "normal_mat_bytes": 48,
+    "padding_slot_indices": [
+      3,
+      7,
+      11
+    ],
+    "world_pos_slot_indices": [
+      12,
+      13,
+      14
+    ],
+    "opacity_slot_index": 15,
+    "input_normal_mat3_col_major": [
+      -0.4391999999999998,
+      -1.296,
+      -0.6144000000000001,
+      -5.568000000000001,
+      2.16,
+      -0.5760000000000005,
+      -0.2304,
+      -0.35200000000000015,
+      0.9072000000000002
+    ],
+    "input_world_pos": [
+      1.25,
+      -2.5,
+      3.75
+    ],
+    "input_opacity": 0.625,
+    "expected_normal_mat_48b_f32": [
+      -0.4391999999999998,
+      -1.296,
+      -0.6144000000000001,
+      0.0,
+      -5.568000000000001,
+      2.16,
+      -0.5760000000000005,
+      0.0,
+      -0.2304,
+      -0.35200000000000015,
+      0.9072000000000002,
+      0.0
+    ],
+    "expected_draw_uniform_64b_f32": [
+      -0.4391999999999998,
+      -1.296,
+      -0.6144000000000001,
+      0.0,
+      -5.568000000000001,
+      2.16,
+      -0.5760000000000005,
+      0.0,
+      -0.2304,
+      -0.35200000000000015,
+      0.9072000000000002,
+      0.0,
+      1.25,
+      -2.5,
+      3.75,
+      0.625
+    ]
+  }
+}
