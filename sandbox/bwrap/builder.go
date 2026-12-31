@@ -9,6 +9,12 @@ import (
 	"strings"
 )
 
+const (
+	devNullPath        = "/dev/null"
+	emptyMaskTmpfsSize = "4096"
+	gitEntryName       = ".git"
+)
+
 // BaseOptions configures common Linux bubblewrap namespace and mount isolation flags.
 type BaseOptions struct {
 	Hostname       string
@@ -64,7 +70,7 @@ func joinSandboxTarget(mountTarget, name string) string {
 func AppendTopLevelGitMask(args []string, hostRoot, mountTarget string, readOnly, projectReadOnlyHeadObjects, omitTmpfsSize bool) ([]string, error) {
 	if _, statErr := os.Stat(hostRoot); statErr != nil {
 		if !readOnly {
-			args = append(args, "--ro-bind", "/dev/null", joinSandboxTarget(mountTarget, ".git"))
+			args = AppendMaskFileArgs(args, "", joinSandboxTarget(mountTarget, gitEntryName))
 		}
 		return args, nil
 	}
@@ -74,17 +80,17 @@ func AppendTopLevelGitMask(args []string, hostRoot, mountTarget string, readOnly
 	}
 	foundTopGit := false
 	for _, entry := range entries {
-		if !strings.EqualFold(entry.Name(), ".git") {
+		if !strings.EqualFold(entry.Name(), gitEntryName) {
 			continue
 		}
 		foundTopGit = true
 		entryHostPath := filepath.Join(hostRoot, entry.Name())
 		entryTarget := joinSandboxTarget(mountTarget, entry.Name())
 		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
-			args = append(args, "--ro-bind", "/dev/null", entryTarget)
+			args = AppendMaskFileArgs(args, "", entryTarget)
 			continue
 		}
-		args = AppendTmpfsArgs(args, "4096", entryTarget, omitTmpfsSize)
+		args = AppendMaskDirArgs(args, entryTarget, omitTmpfsSize)
 		if projectReadOnlyHeadObjects {
 			for _, sub := range []string{"HEAD", "objects"} {
 				subHost := filepath.Join(entryHostPath, sub)
@@ -97,7 +103,7 @@ func AppendTopLevelGitMask(args []string, hostRoot, mountTarget string, readOnly
 		}
 	}
 	if !foundTopGit && !readOnly {
-		args = AppendTmpfsArgs(args, "4096", joinSandboxTarget(mountTarget, ".git"), omitTmpfsSize)
+		args = AppendMaskDirArgs(args, joinSandboxTarget(mountTarget, gitEntryName), omitTmpfsSize)
 	}
 	return args, nil
 }

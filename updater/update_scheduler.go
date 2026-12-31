@@ -222,7 +222,7 @@ func (u *UpdateScheduler) trigger(apply, ignoreWindow bool) {
 	}
 }
 
-// NotifyHint requests an accelerated check when graft-console advertises a newer version.
+// NotifyHint requests an accelerated check when an upstream service advertises a newer version.
 // Respects the configured maintenance_window for non-security updates.
 func (u *UpdateScheduler) NotifyHint(minVer, recVer string) {
 	newer := (minVer != "" && CompareSemVer(minVer, u.cfg.Version) > 0) ||
