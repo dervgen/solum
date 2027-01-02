@@ -39,7 +39,7 @@ related_repos: [solum, all-overview, aether, passport, foundary, castra, asset-v
    - `server/go.mod` 严禁引入 `gin-gonic/gin`、`pion/webrtc`、`pgx`、`go-redis`、`grpc`、`OTLP gRPC`；`mcp/go.mod` 禁引 `gin`/`webrtc`；`sandbox/go.mod` 禁引 Docker/Moby。
    - **提交的 `go.mod` 严禁残留 `replace => ../` 本地指令**，且仓库根目录不提交 `go.mod` 或 `go.work`。
 3. **禁令三方库 (`depguard` in `.golangci.yml`)**：永久禁用 `go.uber.org/automaxprocs`（改用 `solum/core/runtimeguard`）、`github.com/lib/pq`（改用 `pgx/v5`）、`github.com/spf13/viper`（改用 `solum/server/config`）、`go.uber.org/zap`（改用 `log/slog`）、`gorm.io/gorm`、`github.com/sourcegraph/conc`。
-4. **Google Go Style、内存对齐与防泄漏**：统一 Go `1.27.4`（`GOTOOLCHAIN=local`）；`.golangci.yml` 开启全量 `govet` 强制非测试结构体 **`fieldalignment`**、零内置标识符遮蔽（`min`/`max`/`len`/`cap`）、`errcheck` 校验类型断言与 `_` 丢弃；12 个非零依模块单测须以 `goleak.VerifyTestMain(m)` 阻断 Goroutine 泄漏。
+4. **Google Go Style、内存对齐与防泄漏**：统一 Go `1.27.4`（`GOTOOLCHAIN=local`）；`.golangci.yml` 开启全量 `govet` 强制非测试结构体 **`fieldalignment`**、零内置标识符遮蔽（`min`/`max`/`len`/`cap`）、`errcheck` 校验类型断言与 `_` 丢弃；全部 12 个非零依模块（含 `pakvfs`、`pal`、`sandbox`、`mcp`、`pg`、`redis`、`testkit` 全部子包）单测以 `goleak.VerifyTestMain(m)` 100% 阻断 Goroutine 泄漏；进程组生命周期统一收敛至 `core/procgroup`。
 5. **坐标系语义锁步 (`core/coord`)**：与 `all-overview/schemas/coordinate_system_contract.v2.json` 14 预设（10 基线 + 4 v2.8）及 `aether` 黄金向量 0 偏差对齐，显式区分 `ExtrinsicsCameraToWorld` 与 `ExtrinsicsWorldToCamera`。
 
 ---
@@ -47,7 +47,7 @@ related_repos: [solum, all-overview, aether, passport, foundary, castra, asset-v
 ## 3. 隐含约定 (Implicit Conventions & Gotchas)
 
 1. **零 `replace` 跨模块联调机制 (`just test-workspace`)**：因为仓内不提交 `go.work` 且 `go.mod` 禁写 `replace`，本地跨模块联动测试必须经 `just test-workspace` 在 `mktemp` 动态合成临时 `GOWORK`（`trap` 自动清理），严禁手动把 `replace` 提交入库。
-2. **子模块独立 SemVer Tag 发版**：16 个模块独立打 Tag（如 `core/v0.8.2`、`server/v0.5.2`、`gin/v0.4.2`、`mcp/v0.4.2`）；改 `core` 后必须先发 `core/vX.Y.Z` 并确认 `goproxy.dervgen.com` 返回 `HTTP 200`，再升级依赖 `core` 的其余 10 个内部 `solum` 子模块（严守 `SOLUM_INTERNAL_CORE_DRIFT` 零漂移）与下游 Go 消费仓。
+2. **子模块独立 SemVer Tag 发版与全兄弟锁步**：16 个模块独立打 Tag（`PLAN-0441` 基线：`core/v0.8.3`、`server/v0.5.3`、`gin/v0.4.3`、`mcp/v0.4.3`、`sandbox/v0.4.3`、`testkit/v0.2.3` 等）；按依赖分层顺序先发 `core` → 中层 11 模块 → 顶层 `gin`/`testkit`，每层均须验证 `goproxy.dervgen.com` 返回 `HTTP/2 200`，并严守 `SOLUM_INTERNAL_CORE_DRIFT` 与 `SOLUM_INTERNAL_SIBLING_DRIFT` 零漂移。
 3. **`hdr` `FrameCache` 租户隔离顺序**：64 MiB LRU 缓存必须在命中缓存返回**之前**执行 `Authorizer` / `ScopeResolver` 鉴权，防止跨租户缓存旁路泄漏。
 4. **`misspell` 白名单特例**：`.golangci.yml` 显式忽略 `foundary` 拼写（DervGen 服务专名），切勿误删该忽略规则导致下游模板误报。
 5. **纯 Go 与 `-race` 构建双轨**：`go test -race` 需要 `CC=clang CGO_ENABLED=1`，而 `golangci-lint` 与日常分发编译固定 `CGO_ENABLED=0`（保障全平台零 CGO 静态产物）。

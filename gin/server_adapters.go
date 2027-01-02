@@ -141,12 +141,12 @@ func MountMetrics(r gin.IRoutes, metricsPath string) {
 
 // OTelMiddleware instruments Gin handlers with OpenTelemetry server spans.
 func OTelMiddleware(serviceName string) gin.HandlerFunc {
-	tracer := otel.Tracer(serviceName)
 	return func(c *gin.Context) {
+		tracer := otel.Tracer(serviceName)
 		ctx := otel.GetTextMapPropagator().Extract(c.Request.Context(), propagation.HeaderCarrier(c.Request.Header))
 		route := c.FullPath()
 		if route == "" {
-			route = c.Request.URL.Path
+			route = "_unmatched"
 		}
 		ctx, span := tracer.Start(ctx, c.Request.Method+" "+route,
 			trace.WithSpanKind(trace.SpanKindServer),

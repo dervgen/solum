@@ -115,6 +115,34 @@ func TenantScopeFromGin(c *gin.Context) tenant.Scope {
 	return tenant.Scope{}
 }
 
+// TenantScopeFromClaims resolves a verified multi-tenant Scope bound to the
+// authenticated JWT Claims in c, preventing X-Org-ID / X-User-ID header spoofing.
+// Returns authmw.ErrOrgAccessDenied if X-Org-ID is outside the caller's verified
+// organization memberships, or an error when no verified Claims exist in c.
+func TenantScopeFromClaims(c *gin.Context) (tenant.Scope, error) {
+	if c == nil || c.Request == nil {
+		return tenant.Scope{}, errors.New("solumgin: missing request context")
+	}
+	claims, ok := ClaimsFromGin(c)
+	if !ok || claims == nil {
+		return tenant.Scope{}, errors.New("solumgin: missing verified authentication claims")
+	}
+	rawScope := tenant.FromRequest(c.Request)
+	orgID, err := claims.ResolveOrgID(rawScope.OrgID)
+	if err != nil {
+		return tenant.Scope{}, err
+	}
+	userID := claims.UserID
+	if userID == "" {
+		userID = claims.Subject
+	}
+	return tenant.Scope{
+		OrgID:       orgID,
+		WorkspaceID: rawScope.WorkspaceID,
+		UserID:      userID,
+	}, nil
+}
+
 // RequestID returns a Gin middleware propagating sanitized X-Request-ID headers.
 func RequestID() gin.HandlerFunc {
 	return func(c *gin.Context) {

@@ -29,8 +29,8 @@ description: "solum Layer 1 Go 多模块公共底座专属零信任 Review 技�
 
 ### P0 · 硬阻断项
 1. **破坏 16 模块 CRP 物理隔离**：`core`/`hdr`/`telemetry` 出现任何三方 `require`；`updater` 引入 `core` 以外依赖；`redis` 引入 `server`/`jwt`；`server`/`mcp` 引入 `gin`/`webrtc`；`sandbox` 引入 Docker/Moby；提交含 `replace => ../` 的 `go.mod` 或根 `go.work`。
-2. **开源污染与安全失守**：泄露公司内网域名、Tailscale 节点 IP（`100.64.x.y`）或私有凭据；`netguard` 漏阻断云元数据/DNS Rebinding；`hdr` `FrameCache` 未在命中前鉴权导致跨租户泄漏；`updater` 缺失 Ed25519/SHA-256 或防回滚 `Seq` 校验。
-3. **竞态与 Goroutine 泄漏**：`go test -race` 失败；12 个非零依模块漏加 `goleak.VerifyTestMain(m)` 或后台循环未监听 `ctx.Done()`。
+2. **开源污染与安全失守**：泄露公司内网域名、Tailscale 节点 IP（`100.64.x.y`）或私有凭据；`netguard` 漏阻断云元数据/DNS Rebinding/外部重定向链；`authmw` `RequireAudience` 未 Fail-Closed；`gin` `POST /callback` 缺少跨源 CSRF 与体量上限；`hdr` `FrameCache` 未在命中前鉴权或 EXR/NaN 阈值未 Fail-Closed；`telemetry` HTTP 读/写跨租户越权；`updater` 缺失 Ed25519/SHA-256、TOCTOU 复检、防回滚 `Seq` 或重启后崩溃回滚闭环；`pakvfs` zstd 未受限流式解压。
+3. **竞态、泄漏与全兄弟锁步**：`go test -race` 失败；12 个非零依模块任一子包漏加 `goleak.VerifyTestMain(m)` 或后台循环未监听 `ctx.Done()`；内部子模块出现 `SOLUM_INTERNAL_CORE_DRIFT` 或 `SOLUM_INTERNAL_SIBLING_DRIFT`（如 `gin -> server`、`testkit -> sandbox` 滞后）。
 
 ### P1 · 契约与一致性项
 1. **禁令库与对齐退化**：引入 `depguard` 禁用库（`cloudbase`/`automaxprocs`/`lib/pq`/`viper`/`zap`/`gorm`）；非测试结构体违反 `fieldalignment`；遮蔽内置标识符；丢弃类型断言或 `_` 错误。

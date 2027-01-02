@@ -213,6 +213,9 @@ func (c *pipeOverlappedConn) SetWriteDeadline(t time.Time) error {
 }
 
 func loadDeadline(v *atomic.Int64) time.Time {
+	if v == nil {
+		return time.Time{}
+	}
 	ns := v.Load()
 	if ns == 0 {
 		return time.Time{}
@@ -461,7 +464,7 @@ func (l *winPipeListener) Accept() (net.Conn, error) {
 		} else if errors.Is(connErr, syscall.Errno(errorPipeConnected)) {
 			connectOK = true
 		} else if errors.Is(connErr, syscall.Errno(errorIOPending)) {
-			_, wErr := waitOverlapped(handle, &ol, time.Time{})
+			_, wErr := waitOverlapped(handle, &ol, nil)
 			connectOK = wErr == nil || errors.Is(wErr, syscall.Errno(errorPipeConnected))
 		}
 		l.activeMu.Lock()

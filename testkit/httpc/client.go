@@ -100,8 +100,9 @@ func (c *Client) Clone(opts ...Option) *Client {
 	for k, v := range c.headers {
 		hdrs[k] = v
 	}
+	hcCopy := *c.hc
 	cp := &Client{
-		hc:          c.hc,
+		hc:          &hcCopy,
 		headers:     hdrs,
 		baseURL:     c.baseURL,
 		bearerToken: c.bearerToken,

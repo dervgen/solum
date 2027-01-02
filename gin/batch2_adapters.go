@@ -36,13 +36,12 @@ func RespondErrorOpts(c *gin.Context, httpStatus int, code solumerrors.ErrorCode
 			message = localized
 		}
 	}
-	body := solumerrors.ErrorBody{Code: code, Message: message}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&body)
-		}
+	allOpts := make([]solumerrors.RespondOption, 0, len(opts)+1)
+	if reqID := requestIDFromGin(c); reqID != "" {
+		allOpts = append(allOpts, solumerrors.WithRespondRequestID(reqID))
 	}
-	solumerrors.WriteCodeHTTP(c.Writer, httpStatus, body.Code, body.Message, body.Details, body.AgentFixHint)
+	allOpts = append(allOpts, opts...)
+	solumerrors.WriteCodeHTTPWithOptions(c.Writer, httpStatus, code, message, allOpts...)
 }
 
 // FieldError describes a single field-level validation failure.
@@ -72,7 +71,6 @@ func formatValidationErrors(err error) *ValidationDetails {
 			fields = append(fields, FieldError{
 				Field:   toJSONFieldName(fe.Field()),
 				Rule:    fe.Tag(),
-				Value:   fe.Value(),
 				Message: defaultValidationMessage(fe),
 			})
 		}
