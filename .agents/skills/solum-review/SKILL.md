@@ -34,7 +34,7 @@ description: "solum Layer 1 Go 多模块公共底座专属零信任 Review 技�
 
 ### P1 · 契约与一致性项
 1. **禁令库与对齐退化**：引入 `depguard` 禁用库（`cloudbase`/`automaxprocs`/`lib/pq`/`viper`/`zap`/`gorm`）；非测试结构体违反 `fieldalignment`；遮蔽内置标识符；丢弃类型断言或 `_` 错误。
-2. **坐标系/线协议漂移**：`core/coord` 偏离 `coordinate_system_contract.v2.json`；修改公开签名后未评估 17 个下游消费仓与 `goproxy.dervgen.com` 发版栅栏。
+2. **坐标系/线协议漂移**：`core/coord` 偏离 `coordinate_system_contract.v2.json`；修改公开签名后未评估 17 个下游消费仓与私有 Go 模块代理发版栅栏。
 
 ### P2 · 工程卫生项
 1. **格式化与漏洞检查**：`gofmt -s` / `gofumpt` / `golangci-lint` v2 零告警；`govulncheck` 无高危漏洞。

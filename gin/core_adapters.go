@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"strings"
 
 	solumerrors "github.com/dervgen/solum/core/errors"
 	"github.com/dervgen/solum/core/health"
@@ -128,6 +129,9 @@ func TenantScopeFromClaims(c *gin.Context) (tenant.Scope, error) {
 		return tenant.Scope{}, errors.New("solumgin: missing verified authentication claims")
 	}
 	rawScope := tenant.FromRequest(c.Request)
+	if strings.TrimSpace(c.GetHeader(tenant.HeaderOrgID)) != "" && rawScope.OrgID == "" {
+		return tenant.Scope{}, errors.New("solumgin: malformed X-Org-ID header")
+	}
 	orgID, err := claims.ResolveOrgID(rawScope.OrgID)
 	if err != nil {
 		return tenant.Scope{}, err

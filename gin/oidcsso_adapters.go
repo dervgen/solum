@@ -2,7 +2,6 @@ package solumgin
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -149,18 +148,10 @@ func readOIDCSession(c *gin.Context, client *oidcsso.Client, allowExpired bool) 
 }
 
 func isCrossOriginOIDCRequest(c *gin.Context, client *oidcsso.Client) bool {
-	if origin := strings.TrimSpace(c.GetHeader("Origin")); origin != "" {
-		return !oidcsso.IsSameOriginHTTPURL(origin, client.RedirectURL())
+	if c == nil {
+		return false
 	}
-	if sfs := strings.TrimSpace(c.GetHeader("Sec-Fetch-Site")); sfs != "" {
-		if !strings.EqualFold(sfs, "same-origin") && !strings.EqualFold(sfs, "none") {
-			return true
-		}
-	}
-	if referer := strings.TrimSpace(c.GetHeader("Referer")); referer != "" {
-		return !oidcsso.IsSameOriginHTTPURL(referer, client.RedirectURL())
-	}
-	return false
+	return oidcsso.IsCrossOriginRequest(c.Request, client)
 }
 
 func isSafeHTTPMethod(method string) bool {
@@ -173,11 +164,7 @@ func isSafeHTTPMethod(method string) bool {
 }
 
 func publicOIDCHookErrorMessage(err error) string {
-	var appErr *solumerrors.AppError
-	if errors.As(err, &appErr) && strings.TrimSpace(appErr.Message) != "" {
-		return appErr.Message
-	}
-	return "authentication rejected"
+	return oidcsso.PublicHookErrorMessage(err)
 }
 
 func handleOIDCGetCallback(client *oidcsso.Client, hook OnAuthenticatedHook) gin.HandlerFunc {

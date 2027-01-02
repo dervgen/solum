@@ -50,7 +50,7 @@ related_repos: [solum, all-overview, passport, foundary, castra, asset-vault, re
 
 | 核心概念 | 权威子模块 | 语义与跨仓契约 |
 |---|---|---|
-| **CRP 多模块边界** | 16 个独立 `go.mod`（无提交根 `go.work`，经 `just test-workspace` 临时 `GOWORK` 联调） | 每个子模块独立打 `<submod>/vX.Y.Z` Tag 发布至 `goproxy.dervgen.com`，严格禁止子模块间循环引用、残留 `replace => ../` 或 `core` 反向依赖重模块。 |
+| **CRP 多模块边界** | 16 个独立 `go.mod`（无提交根 `go.work`，经 `just test-workspace` 临时 `GOWORK` 联调） | 每个子模块独立打 `<submod>/vX.Y.Z` Tag 发布至私有 Go 模块代理，严格禁止子模块间循环引用、残留 `replace => ../` 或 `core` 反向依赖重模块。 |
 | **统一 SSRF 拨号器 (`netguard`)** | `core/netguard` | Dial 时校验解析 IP，永久硬拦截 `0.0.0.0/8`、回环、RFC1918、CGNAT、NAT64/Teredo/6to4 与云元数据地址（`169.254.169.254`/`100.100.100.200`/`fd00:ec2::254`/`metadata.goog`），跨重定向链以 Context 传播外部来源标记防 DNS 绕过，并支持显式 `PinnedLoopbackHostPorts` / `AllowLoopback` / `AllowRFC1918` / `StripAuthOnCrossHostRedirect`。 |
 | **统一多租户与错误契约** | `core/tenant` · `core/errors` · `gin` | `core/tenant` 规范 `X-Org-ID` / `X-Workspace-ID` / `X-User-ID`（畸形 `X-Org-ID` 严格 Fail-Closed，只读兼容 `X-Tenant-ID`）；`gin.TenantScopeFromClaims` 将多租户作用域硬绑定至已验签 `authmw.Claims`；`core/errors` + `solum/gin` 自动附带 `request_id` 与 `agent_fix_hint` 且校验错误不回显原始值。 |
 | **统一脱敏引擎 (`redact`)** | `core/redact` | 零分配热路径脱敏 JWT、Bearer、API Key、DSN 与私钥（注：`graft-*` 家族在其上扩展 `graft-common/redact` 覆盖 6 大 Graft 凭据族）。 |
@@ -67,7 +67,7 @@ related_repos: [solum, all-overview, passport, foundary, castra, asset-vault, re
 | `pal/` | `core`（测试含 `goleak`） | 跨平台 peer-cred IPC（`ipc`）、CoW（`cow`）、硬件探针（`hwprobe`）、系统信息（`sysinfo`）、浏览器（`browser`）与进程组（`proc`） |
 | `server/` & `sandbox/` | 轻量核心扩展 | 纯 `net/http` 服务端原语（`authmw`/`config`/`httpserver`/`oidcsso`/`m2m`/`log`）与 Linux `bwrap` / UDS 预热代理沙箱 |
 | `updater/` & `testkit/` | 极简系统/测试 | Ed25519+SHA-256 原子升级防回滚（0 三方依赖）与集成测试脚手架（`env`/`jwt`/`httpc`/`assert`/`chaos`/`contract`/`mockbin`） |
-| `hdr/` & `pakvfs/` | 轻量纯 Go | 纯 Go HDR/EXR 解析与 `.flpk` 包只读 VFS 零拷贝读取器 |
+| `hdr/` & `pakvfs/` | 轻量纯 Go | 纯 Go HDR/EXR 解析与 `.pak`（`PAK1`）包只读 VFS 零拷贝读取器 |
 | `telemetry/` & `otel/` | 观测适配 | 进程内轻量遥测追踪与 OpenTelemetry / Prometheus 指标导出适配 |
 | `gin/` & `grpcutil/` | Web/RPC 适配 | 统一 Gin 中间件（鉴权/限流/结构化错误/请求追踪）与 gRPC 拦截器 |
 | `pg/` & `redis/` | 存储适配 | PG16 `pgx/v5` 连接池超时注入、`auditpg` 审计日志表写入、Redis 吊销列表与 Fail-Closed 辅助 |
@@ -79,8 +79,8 @@ related_repos: [solum, all-overview, passport, foundary, castra, asset-vault, re
 
 1. **Google Go 风格与热路径零分配 (`R-OPS-04`)**：全仓遵循 `go 1.27.4`、`golangci-lint` v2（含 `fieldalignment` 内存对齐）、`%w` 错误包装、显式 `context.Context` 传递与 `goleak.VerifyTestMain` 零协程泄漏。
 2. **Apache-2.0 开源洁净**：全仓源码、测试与注释严禁出现 `dervgen.com` 内部私有节点 IP、业务表名或明文密钥；禁止将 `replace => ../` 留在正式发版子模块 `go.mod` 中。
-3. **版本发布规范 (`R-OPS-02`)**：变更公开 API 后按 `PATCH+1` 为受影响子模块打 `<module>/vX.Y.Z` Tag 并验证 `goproxy.dervgen.com` `HTTP/2 200`。
-4. **全生态全局约定与零信任安全加固收敛（`PLAN-0435` & `PLAN-0441` ✅）**：全 16 模块完成 `PATCH+1` 锁步发版（`core/v0.8.3`、`server/v0.5.3`、`gin/v0.4.3`、`sandbox/v0.4.3`、`updater/v0.4.3`、`mcp/v0.4.3`、`pakvfs/v0.4.3`、`pal/v0.5.4`、`pg/v0.4.3`、`redis/v0.4.3`、`grpcutil/v0.3.2`、`otel/v0.4.1`、`rtc/v0.3.1`、`hdr/v0.2.3`、`telemetry/v0.3.3`、`testkit/v0.2.3`），统一收敛 `core/procgroup`、全非零依模块 `goleak` 100% 覆盖与 `SOLUM_INTERNAL_SIBLING_DRIFT` 机械守门。
+3. **版本发布规范 (`R-OPS-02`)**：变更公开 API 后按 `PATCH+1` 为受影响子模块打 `<module>/vX.Y.Z` Tag 并验证私有 Go 模块代理返回 `HTTP/2 200`。
+4. **全生态全局约定与零信任安全加固收敛（`PLAN-0435` & `PLAN-0441` + `Wave R` ✅）**：全 16 模块完成 `PATCH+1` 锁步发版（`core/v0.8.4`、`server/v0.5.4`、`gin/v0.4.4`、`sandbox/v0.4.4`、`updater/v0.4.4`、`mcp/v0.4.4`、`pakvfs/v0.4.4`、`pal/v0.5.5`、`pg/v0.4.4`、`redis/v0.4.4`、`grpcutil/v0.3.2`、`otel/v0.4.2`、`rtc/v0.3.1`、`hdr/v0.2.4`、`telemetry/v0.3.4`、`testkit/v0.2.4`），100% 统一收敛 `core/procgroup`、全部 45/45 非零依子包 `goleak` 覆盖与 `SOLUM_INTERNAL_SIBLING_DRIFT` 机械守门。
 5. **文档与审查联动**：工程细则见 [`docs/core-handbook.md`](docs/core-handbook.md)，PR 审查必须执行 [`.agents/skills/solum-review/SKILL.md`](.agents/skills/solum-review/SKILL.md)。
 
 ```bash
