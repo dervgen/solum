@@ -95,8 +95,9 @@ func (l *Local) acquireRoot() (*os.Root, func(), error) {
 	if !l.closed && l.root != nil {
 		return l.root, l.rootMu.RUnlock, nil
 	}
+	closed := l.closed
 	l.rootMu.RUnlock()
-	if l.closed {
+	if closed {
 		return nil, nil, fmt.Errorf("local root %q: %w", l.absRoot, fs.ErrClosed)
 	}
 	root, err := os.OpenRoot(l.absRoot)

@@ -79,6 +79,9 @@ func NewS3(cfg S3Config) (*S3, error) {
 	if bucket == "" {
 		return nil, fmt.Errorf("s3 vfs: bucket is required: %w", ErrInvalidPath)
 	}
+	if strings.ContainsAny(bucket, "/\\@:?# \t\r\n") {
+		return nil, fmt.Errorf("s3 vfs: invalid bucket %q: %w", bucket, ErrInvalidPath)
+	}
 	rawEndpoint := strings.TrimSpace(cfg.Endpoint)
 	if rawEndpoint == "" {
 		return nil, fmt.Errorf("s3 vfs: endpoint is required: %w", ErrUnsupportedScheme)

@@ -143,6 +143,18 @@ type Convention struct {
 	MetersPerUnit  float64        `json:"meters_per_unit,omitempty"`
 }
 
+// UnmarshalJSON enforces strict fail-closed validation (unknown/duplicate key rejection,
+// non-collinear axes, and positive meters_per_unit) whenever a Convention is decoded via
+// standard encoding/json.
+func (c *Convention) UnmarshalJSON(data []byte) error {
+	parsed, err := ParseConventionJSON(data)
+	if err != nil {
+		return err
+	}
+	*c = parsed
+	return nil
+}
+
 // AllPresets returns the 10 v2 baseline coordinate presets in contract order without
 // heap allocation. Signature is preserved for backward compatibility (X425-03).
 func AllPresets() [10]Preset {

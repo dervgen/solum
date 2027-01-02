@@ -568,6 +568,9 @@ func RotateY(x, z, yawRad float64) (rx, rz float64) {
 // Safely falls back to a valid orthonormal right-handed basis when eye == target,
 // up is zero-length, or forward is collinear with up (matching tecton mat4LookAt).
 func LookAtRH(eye, target, up Vec3) (view Mat4, right, camUp, forward Vec3) {
+	if !isFiniteVec3(eye) || !isFiniteVec3(target) {
+		return mat4Identity(), Vec3{X: 1, Y: 0, Z: 0}, Vec3{X: 0, Y: 1, Z: 0}, Vec3{X: 0, Y: 0, Z: -1}
+	}
 	diff := Vec3{X: target.X - eye.X, Y: target.Y - eye.Y, Z: target.Z - eye.Z}
 	if Dot(diff, diff) < 1e-24 {
 		forward = Vec3{X: 0, Y: 0, Z: -1}
@@ -575,8 +578,11 @@ func LookAtRH(eye, target, up Vec3) (view Mat4, right, camUp, forward Vec3) {
 		forward = Normalize(diff)
 	}
 
-	rawRight := Cross(forward, up)
-	if Dot(rawRight, rawRight) < 1e-12 {
+	var rawRight Vec3
+	if isFiniteVec3(up) {
+		rawRight = Cross(forward, up)
+	}
+	if !isFiniteVec3(rawRight) || Dot(rawRight, rawRight) < 1e-12 {
 		safeUp := Vec3{X: 1, Y: 0, Z: 0}
 		if math.Abs(forward.Z) < 0.9 {
 			safeUp = Vec3{X: 0, Y: 0, Z: -1}
@@ -599,6 +605,10 @@ func LookAtRH(eye, target, up Vec3) (view Mat4, right, camUp, forward Vec3) {
 // PerspectiveRHZO builds a canonical Right-Handed Zero-to-One Standard-Z perspective
 // projection matrix (column-major, near -> 0, far -> 1).
 func PerspectiveRHZO(fovYRad, aspect, zNear, zFar float64) Mat4 {
+	if !isFiniteFloat(fovYRad) || !isFiniteFloat(aspect) || !isFiniteFloat(zNear) || !isFiniteFloat(zFar) ||
+		fovYRad <= 0 || fovYRad >= math.Pi || aspect <= 0 || zNear <= 0 || zFar <= zNear {
+		return mat4Identity()
+	}
 	f := 1.0 / math.Tan(fovYRad*0.5)
 	nf := 1.0 / (zNear - zFar)
 	return Mat4{
@@ -612,6 +622,10 @@ func PerspectiveRHZO(fovYRad, aspect, zNear, zFar float64) Mat4 {
 // PerspectiveRHRevZ builds a canonical Right-Handed Zero-to-One Reverse-Z perspective
 // projection matrix (column-major, near -> 1, far -> 0).
 func PerspectiveRHRevZ(fovYRad, aspect, zNear, zFar float64) Mat4 {
+	if !isFiniteFloat(fovYRad) || !isFiniteFloat(aspect) || !isFiniteFloat(zNear) || !isFiniteFloat(zFar) ||
+		fovYRad <= 0 || fovYRad >= math.Pi || aspect <= 0 || zNear <= 0 || zFar <= zNear {
+		return mat4Identity()
+	}
 	f := 1.0 / math.Tan(fovYRad*0.5)
 	fn := 1.0 / (zFar - zNear)
 	return Mat4{
@@ -679,6 +693,9 @@ func EnvMapDirToUV(dir Vec3) (u, v float64) {
 
 // PixelCenterToUV maps integer Top-Left pixel coordinates (px, py) to texel-center UV (INV-08).
 func PixelCenterToUV(px, py, width, height int) (u, v float64) {
+	if width <= 0 || height <= 0 {
+		return 0, 0
+	}
 	return (float64(px) + 0.5) / float64(width), (float64(py) + 0.5) / float64(height)
 }
 

@@ -64,10 +64,13 @@ func SanitizeIdentifier(raw string) string {
 
 // ResolveOrgID resolves the canonical organization ID from X-Org-ID, falling
 // back to the deprecated X-Tenant-ID alias only when X-Org-ID is absent.
+// If X-Org-ID is explicitly provided (non-empty after trimming) but fails
+// identifier sanitization, ResolveOrgID fails closed and does not fall back to
+// X-Tenant-ID.
 // The second return value reports whether the legacy X-Tenant-ID fallback was used.
 func ResolveOrgID(orgHeader, legacyTenantHeader string) (string, bool) {
-	if org := SanitizeIdentifier(orgHeader); org != "" {
-		return org, false
+	if strings.TrimSpace(orgHeader) != "" {
+		return SanitizeIdentifier(orgHeader), false
 	}
 	if legacy := SanitizeIdentifier(legacyTenantHeader); legacy != "" {
 		return legacy, true

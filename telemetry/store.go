@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -86,7 +87,20 @@ func NewMemoryStore(opts MemoryStoreOptions) *MemoryStore {
 }
 
 func runScopeKey(tenantID, projectID, runID string) string {
-	return tenantID + "\x00" + projectID + "\x00" + runID
+	var b strings.Builder
+	b.Grow(len(tenantID) + len(projectID) + len(runID) + 16)
+	b.WriteString(strconv.Itoa(len(tenantID)))
+	b.WriteByte(':')
+	b.WriteString(tenantID)
+	b.WriteByte('|')
+	b.WriteString(strconv.Itoa(len(projectID)))
+	b.WriteByte(':')
+	b.WriteString(projectID)
+	b.WriteByte('|')
+	b.WriteString(strconv.Itoa(len(runID)))
+	b.WriteByte(':')
+	b.WriteString(runID)
+	return b.String()
 }
 
 func trimRingSlice[T any](s []T, limit int) []T {
@@ -177,11 +191,17 @@ func (s *MemoryStore) ListRuns(_ context.Context, filter RunFilter) ([]Run, erro
 	q := strings.ToLower(strings.TrimSpace(filter.Query))
 	out := make([]Run, 0, len(s.runs))
 	for _, rd := range s.runs {
-		if filter.TenantID != "" && rd.meta.TenantID != filter.TenantID {
-			continue
-		}
-		if filter.ProjectID != "" && rd.meta.ProjectID != filter.ProjectID {
-			continue
+		if filter.ExactScope {
+			if rd.meta.TenantID != filter.TenantID || rd.meta.ProjectID != filter.ProjectID {
+				continue
+			}
+		} else {
+			if filter.TenantID != "" && rd.meta.TenantID != filter.TenantID {
+				continue
+			}
+			if filter.ProjectID != "" && rd.meta.ProjectID != filter.ProjectID {
+				continue
+			}
 		}
 		if q != "" &&
 			!strings.Contains(strings.ToLower(rd.meta.ID), q) &&
@@ -285,12 +305,19 @@ func (s *MemoryStore) AppendScalars(_ context.Context, tenantID, projectID, runI
 	if runID == "" {
 		runID = DefaultRunID
 	}
-	s.mu.Lock()
-	rd := s.ensureRunLocked(tenantID, projectID, runID)
+	filtered := make([]ScalarPoint, 0, len(points))
 	for _, pt := range points {
 		if math.IsNaN(pt.Value) || math.IsInf(pt.Value, 0) {
 			continue
 		}
+		filtered = append(filtered, pt)
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	rd := s.ensureRunLocked(tenantID, projectID, runID)
+	for _, pt := range filtered {
 		if _, exists := rd.scalars[pt.Tag]; !exists && len(rd.scalars) >= s.opts.MaxSeriesPerRun {
 			continue
 		}
@@ -303,7 +330,7 @@ func (s *MemoryStore) AppendScalars(_ context.Context, tenantID, projectID, runI
 		RunID:     runID,
 		TenantID:  tenantID,
 		ProjectID: projectID,
-		Payload:   points,
+		Payload:   filtered,
 	})
 	return nil
 }
@@ -564,10 +591,16 @@ func deliverOrResync(sub *subEntry, ev Event) {
 // automatically uses relative Timestamp nanoseconds as the X axis.
 func DownsampleLTTB(points []ScalarPoint, threshold int) []ScalarPoint {
 	n := len(points)
-	if threshold <= 0 || n <= threshold || threshold < 3 {
+	if threshold <= 0 || n <= threshold {
 		out := make([]ScalarPoint, n)
 		copy(out, points)
 		return out
+	}
+	if threshold == 1 {
+		return []ScalarPoint{points[0]}
+	}
+	if threshold == 2 {
+		return []ScalarPoint{points[0], points[n-1]}
 	}
 
 	useTimestamp := true

@@ -133,7 +133,10 @@ func (h *handler) resolveScope(r *http.Request) (string, string, error) {
 }
 
 func (h *handler) ingestOptions() IngestOptions {
-	return IngestOptions{CustomAttrPrefix: h.opts.CustomAttrPrefix}
+	return IngestOptions{
+		CustomAttrPrefix: h.opts.CustomAttrPrefix,
+		EnforceScope:     true,
+	}
 }
 
 func (h *handler) decodeJSONBody(r *http.Request, dst any) (int, error) {
@@ -326,9 +329,10 @@ func (h *handler) handleListRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	filter := RunFilter{
-		TenantID:  tenantID,
-		ProjectID: projectID,
-		Query:     q.Get("q"),
+		TenantID:   tenantID,
+		ProjectID:  projectID,
+		Query:      q.Get("q"),
+		ExactScope: true,
 	}
 	if v := q.Get("limit"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -393,9 +397,13 @@ func (h *handler) handleQueryScalars(w http.ResponseWriter, r *http.Request) {
 	}
 	runID := r.PathValue("id")
 	q := r.URL.Query()
+	const maxAllowedQueryPoints = 100000
 	maxPts := DefaultMaxPoints
 	if v := q.Get("max_points"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			if n > maxAllowedQueryPoints {
+				n = maxAllowedQueryPoints
+			}
 			maxPts = n
 		}
 	}
@@ -576,7 +584,7 @@ func IngestOTLPMetricsWithOptions(ctx context.Context, store Store, tenantID, pr
 	prefix := resolveAttrPrefix(opts.CustomAttrPrefix)
 	var rejected int64
 	for _, rm := range req.ResourceMetrics {
-		tID, pID, runID, svc, cfg := extractResourceMeta(rm.Resource, tenantID, projectID, prefix)
+		tID, pID, runID, svc, cfg := extractResourceMeta(rm.Resource, tenantID, projectID, prefix, opts.EnforceScope)
 		if err := store.UpsertRun(ctx, Run{
 			ID:          runID,
 			TenantID:    tID,
@@ -643,7 +651,7 @@ func IngestOTLPTraces(ctx context.Context, store Store, tenantID, projectID stri
 func IngestOTLPTracesWithOptions(ctx context.Context, store Store, tenantID, projectID string, req OTLPTracesRequest, opts IngestOptions) error {
 	prefix := resolveAttrPrefix(opts.CustomAttrPrefix)
 	for _, rs := range req.ResourceSpans {
-		tID, pID, runID, svc, cfg := extractResourceMeta(rs.Resource, tenantID, projectID, prefix)
+		tID, pID, runID, svc, cfg := extractResourceMeta(rs.Resource, tenantID, projectID, prefix, opts.EnforceScope)
 		if err := store.UpsertRun(ctx, Run{
 			ID:          runID,
 			TenantID:    tID,
@@ -690,7 +698,7 @@ func IngestOTLPLogs(ctx context.Context, store Store, tenantID, projectID string
 func IngestOTLPLogsWithOptions(ctx context.Context, store Store, tenantID, projectID string, req OTLPLogsRequest, opts IngestOptions) error {
 	prefix := resolveAttrPrefix(opts.CustomAttrPrefix)
 	for _, rl := range req.ResourceLogs {
-		tID, pID, runID, svc, cfg := extractResourceMeta(rl.Resource, tenantID, projectID, prefix)
+		tID, pID, runID, svc, cfg := extractResourceMeta(rl.Resource, tenantID, projectID, prefix, opts.EnforceScope)
 		if err := store.UpsertRun(ctx, Run{
 			ID:          runID,
 			TenantID:    tID,
@@ -749,10 +757,15 @@ func IngestOTLPLogsWithOptions(ctx context.Context, store Store, tenantID, proje
 	return nil
 }
 
-func extractResourceMeta(res OTLPResource, fallbackTenant, fallbackProject, prefix string) (tenantID, projectID, runID, serviceName string, configs map[string]string) {
+func extractResourceMeta(res OTLPResource, fallbackTenant, fallbackProject, prefix string, enforceScope bool) (tenantID, projectID, runID, serviceName string, configs map[string]string) {
 	configs = attrsToMap(res.Attributes)
-	tenantID = firstNonEmpty(fallbackTenant, configs[attrTenantID], prefixedAttr(configs, prefix, attrTenantID))
-	projectID = firstNonEmpty(fallbackProject, configs[attrProjectID], prefixedAttr(configs, prefix, attrProjectID))
+	if enforceScope {
+		tenantID = fallbackTenant
+		projectID = fallbackProject
+	} else {
+		tenantID = firstNonEmpty(fallbackTenant, configs[attrTenantID], prefixedAttr(configs, prefix, attrTenantID))
+		projectID = firstNonEmpty(fallbackProject, configs[attrProjectID], prefixedAttr(configs, prefix, attrProjectID))
+	}
 	serviceName = configs[attrService]
 	runID = firstNonEmpty(configs[attrRunID], prefixedAttr(configs, prefix, attrRunID), serviceName, DefaultRunID)
 	return tenantID, projectID, runID, serviceName, configs

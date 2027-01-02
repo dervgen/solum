@@ -57,6 +57,10 @@ type IngestOptions struct {
 	// ("<prefix>.run_id", "<prefix>.step", "<prefix>.resource_uri", etc.).
 	// Defaults to DefaultAttrPrefix ("telemetry") when empty.
 	CustomAttrPrefix string
+	// EnforceScope prevents falling back to untrusted OTLP resource attributes
+	// (tenant_id / project_id) when caller-supplied scope values are empty.
+	// Always enabled for HTTP ingestion handlers.
+	EnforceScope bool
 }
 
 // ErrRunNotFound is returned when a requested run does not exist or is outside the caller's tenant scope.
@@ -129,11 +133,12 @@ type Event struct {
 
 // RunFilter scopes ListRuns queries.
 type RunFilter struct {
-	TenantID  string
-	ProjectID string
-	Query     string
-	Limit     int
-	Offset    int
+	TenantID   string
+	ProjectID  string
+	Query      string
+	Limit      int
+	Offset     int
+	ExactScope bool
 }
 
 // ScalarQuery scopes QueryScalars requests.

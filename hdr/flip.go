@@ -109,6 +109,27 @@ func ComputeFLIP(refSRGB, testSRGB []float32, width, height int, ppd float32) (F
 				nonFiniteInput = make([]uint8, numPixels)
 			}
 			nonFiniteInput[i] = 1
+			// Sanitize non-finite channels to 0 before CSF spatial convolution so a single
+			// NaN pixel does not poison a ~41x41 neighborhood; nonFiniteInput[i]=1 still forces
+			// this pixel's final FLIP error to 1.0 and increments NonFinitePixelCount.
+			if !isFiniteF32(rr) {
+				rr = 0
+			}
+			if !isFiniteF32(rg) {
+				rg = 0
+			}
+			if !isFiniteF32(rb) {
+				rb = 0
+			}
+			if !isFiniteF32(tr) {
+				tr = 0
+			}
+			if !isFiniteF32(tg) {
+				tg = 0
+			}
+			if !isFiniteF32(tb) {
+				tb = 0
+			}
 		}
 
 		rx, ry, rz := flipLinearRGBToXYZ(flipSRGBToLinear(rr), flipSRGBToLinear(rg), flipSRGBToLinear(rb))

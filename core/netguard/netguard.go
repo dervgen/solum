@@ -323,6 +323,33 @@ func isLocalOrInternalHostname(host string) bool {
 		strings.HasSuffix(h, ".internal")
 }
 
+type externalRedirectOriginKey struct{}
+
+func withExternalRedirectOrigin(ctx context.Context) context.Context {
+	return context.WithValue(ctx, externalRedirectOriginKey{}, true)
+}
+
+func hasExternalRedirectOrigin(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, ok := ctx.Value(externalRedirectOriginKey{}).(bool)
+	return ok && v
+}
+
+func canonicalHostPort(u *url.URL) (string, string) {
+	host := normalizeHostname(u.Hostname())
+	port := u.Port()
+	if port == "" {
+		if strings.EqualFold(u.Scheme, schemeHTTPS) {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return host, port
+}
+
 func matchesAllowedEndpoint(rawURL string, endpoints []string) bool {
 	if len(endpoints) == 0 {
 		return false
@@ -331,14 +358,15 @@ func matchesAllowedEndpoint(rawURL string, endpoints []string) bool {
 	if err != nil || u.Host == "" {
 		return false
 	}
-	targetHost := strings.ToLower(u.Host)
+	targetHost, targetPort := canonicalHostPort(u)
 	targetScheme := strings.ToLower(u.Scheme)
 	for _, ep := range endpoints {
 		eu, err := url.Parse(strings.TrimSpace(ep))
 		if err != nil || eu.Host == "" {
 			continue
 		}
-		if strings.EqualFold(eu.Scheme, targetScheme) && strings.EqualFold(eu.Host, targetHost) {
+		epHost, epPort := canonicalHostPort(eu)
+		if strings.EqualFold(eu.Scheme, targetScheme) && epHost == targetHost && epPort == targetPort {
 			return true
 		}
 	}
@@ -463,19 +491,29 @@ func SafeDialContextWithLookup(base *net.Dialer, policy Policy, lookup LookupFun
 		lookup = net.DefaultResolver.LookupNetIP
 	}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		effectivePolicy := policy
+		if policy.BlockExternalToInternalRedirect && hasExternalRedirectOrigin(ctx) {
+			// Enforce strict public-only policy on subsequent hops after an external origin
+			// so DNS rebinding or external->internal alias records cannot pivot to private IPs.
+			effectivePolicy = Policy{
+				MaxRedirects:                    policy.MaxRedirects,
+				BlockExternalToInternalRedirect: true,
+				StripAuthOnCrossHostRedirect:    policy.StripAuthOnCrossHostRedirect,
+			}
+		}
 		host, port, splitErr := net.SplitHostPort(addr)
 		if splitErr != nil {
 			return nil, fmt.Errorf("%w: %w", ErrInvalidURL, splitErr)
 		}
-		if pinnedAddr, ok := matchesPinnedLoopback(host, port, policy.PinnedLoopbackHostPorts); ok {
+		if pinnedAddr, ok := matchesPinnedLoopback(host, port, effectivePolicy.PinnedLoopbackHostPorts); ok {
 			return base.DialContext(ctx, network, pinnedAddr)
 		}
-		allowedEndpoint := matchesAllowedHostPort(host, port, policy.AllowEndpoints)
+		allowedEndpoint := matchesAllowedHostPort(host, port, effectivePolicy.AllowEndpoints)
 		if allowedEndpoint {
 			if isAlwaysBlockedHostname(host) {
 				return nil, fmt.Errorf("%w: metadata host %q is forbidden", ErrBlocked, host)
 			}
-		} else if err := ValidateHostWithPolicy(host, policy); err != nil {
+		} else if err := ValidateHostWithPolicy(host, effectivePolicy); err != nil {
 			return nil, err
 		}
 		if parsed, parseErr := netip.ParseAddr(host); parseErr == nil {
@@ -483,7 +521,7 @@ func SafeDialContextWithLookup(base *net.Dialer, policy Policy, lookup LookupFun
 				if IsMetadataOrSpecialAddr(parsed) {
 					return nil, fmt.Errorf("%w: metadata IP %s", ErrBlocked, parsed.String())
 				}
-			} else if IsDisallowedAddr(parsed, policy) {
+			} else if IsDisallowedAddr(parsed, effectivePolicy) {
 				return nil, fmt.Errorf("%w: restricted IP %s", ErrBlocked, parsed.String())
 			}
 			return base.DialContext(ctx, network, net.JoinHostPort(parsed.Unmap().String(), port))
@@ -500,7 +538,7 @@ func SafeDialContextWithLookup(base *net.Dialer, policy Policy, lookup LookupFun
 				if IsMetadataOrSpecialAddr(ip) {
 					return nil, fmt.Errorf("%w: resolved metadata IP %s for %q", ErrBlocked, ip.String(), host)
 				}
-			} else if IsDisallowedAddr(ip, policy) {
+			} else if IsDisallowedAddr(ip, effectivePolicy) {
 				return nil, fmt.Errorf("%w: resolved restricted IP %s for %q", ErrBlocked, ip.String(), host)
 			}
 		}
@@ -545,12 +583,18 @@ func CheckRedirect(policy Policy) func(req *http.Request, via []*http.Request) e
 			prev := via[len(via)-1].URL
 			if policy.StripAuthOnCrossHostRedirect && !strings.EqualFold(prev.Host, req.URL.Host) {
 				req.Header.Del("Authorization")
+				req.Header.Del("Proxy-Authorization")
+				req.Header.Del("Cookie")
+				req.Header.Del("X-Api-Key")
 			}
 			if policy.BlockExternalToInternalRedirect {
 				prevStrict := ValidateURL(prev.String(), Policy{}) == nil
 				nextStrict := ValidateURL(req.URL.String(), Policy{}) == nil
 				if prevStrict && !nextStrict {
 					return fmt.Errorf("%w: external-to-internal redirect pivot to %q is forbidden", ErrBlocked, RedactURL(req.URL.String()))
+				}
+				if prevStrict || hasExternalRedirectOrigin(req.Context()) {
+					*req = *req.WithContext(withExternalRedirectOrigin(req.Context()))
 				}
 			}
 		}

@@ -122,12 +122,25 @@ func extractHDRScopeHeaders(r *http.Request) (string, string) {
 	return org, ws
 }
 
+func encodeScopedKey(parts ...string) string {
+	var b strings.Builder
+	for i, p := range parts {
+		if i > 0 {
+			b.WriteByte('|')
+		}
+		b.WriteString(strconv.Itoa(len(p)))
+		b.WriteByte(':')
+		b.WriteString(p)
+	}
+	return b.String()
+}
+
 func defaultHeaderScopeResolver(r *http.Request) string {
 	tenantID, projectID := extractHDRScopeHeaders(r)
 	if tenantID == "" && projectID == "" {
 		return ""
 	}
-	return tenantID + "\x00" + projectID
+	return encodeScopedKey(tenantID, projectID)
 }
 
 func (h *httpHandler) resolveFrame(r *http.Request, id string) (*DecodedFrame, error) {
@@ -156,10 +169,7 @@ func (h *httpHandler) resolveFrame(r *http.Request, id string) (*DecodedFrame, e
 			return nil, errUntrustedScopeHeaders
 		}
 	}
-	cacheKey := id
-	if scope != "" {
-		cacheKey = scope + "\x00" + id
-	}
+	cacheKey := encodeScopedKey(scope, id)
 	if frame, ok := h.cache.Get(cacheKey); ok {
 		return frame, nil
 	}
@@ -213,7 +223,7 @@ func (h *httpHandler) handleRender(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(headerContentType, mimePNG)
 	w.Header().Set(headerContentTypeOptions, nosniffValue)
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(pngBytes)
+	_, _ = w.Write(pngBytes) // #nosec G705 -- binary image/png response with X-Content-Type-Options: nosniff
 }
 
 func (h *httpHandler) handleProbe(w http.ResponseWriter, r *http.Request) {

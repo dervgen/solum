@@ -213,22 +213,43 @@ func NewResponder(localeLookup func(code ErrorCode, locale string) (string, bool
 // localeLookup for locale when configured. Non-AppError values are sanitized as
 // 500 SOLUM_INTERNAL_ERROR.
 func (r *Responder) WriteHTTP(w http.ResponseWriter, locale string, err error) {
+	r.WriteHTTPWithOptions(w, locale, err)
+}
+
+// WriteHTTPWithOptions writes err as a unified JSON envelope, applying the
+// Responder's localeLookup for locale along with optional RespondOption overrides
+// such as WithRespondRequestID.
+func (r *Responder) WriteHTTPWithOptions(w http.ResponseWriter, locale string, err error, opts ...RespondOption) {
 	if appErr, ok := AsAppError(err); ok {
-		r.WriteCodeHTTP(w, locale, appErr.HTTPStatus(), appErr.ResolvedErrorCode(), appErr.Message, appErr.Details, appErr.AgentFixHint)
+		allOpts := make([]RespondOption, 0, 2+len(opts))
+		if appErr.Details != nil {
+			allOpts = append(allOpts, WithRespondDetails(appErr.Details))
+		}
+		if appErr.AgentFixHint != "" {
+			allOpts = append(allOpts, WithRespondHint(appErr.AgentFixHint))
+		}
+		allOpts = append(allOpts, opts...)
+		r.WriteCodeHTTPWithOptions(w, locale, appErr.HTTPStatus(), appErr.ResolvedErrorCode(), appErr.Message, allOpts...)
 		return
 	}
-	r.WriteCodeHTTP(w, locale, http.StatusInternalServerError, ECInternalError, defaultInternalErrorMessage, nil, "")
+	r.WriteCodeHTTPWithOptions(w, locale, http.StatusInternalServerError, ECInternalError, defaultInternalErrorMessage, opts...)
 }
 
 // WriteCodeHTTP writes an explicit status, structured error code, and message as
 // JSON, overriding message via the Responder's localeLookup when available.
 func (r *Responder) WriteCodeHTTP(w http.ResponseWriter, locale string, httpStatus int, code ErrorCode, message string, details any, fixHint string) {
+	r.WriteCodeHTTPWithOptions(w, locale, httpStatus, code, message, WithRespondDetails(details), WithRespondHint(fixHint))
+}
+
+// WriteCodeHTTPWithOptions writes an explicit status, structured error code,
+// localized message, and optional fields (details, agent_fix_hint, request_id) as JSON.
+func (r *Responder) WriteCodeHTTPWithOptions(w http.ResponseWriter, locale string, httpStatus int, code ErrorCode, message string, opts ...RespondOption) {
 	if r != nil && r.localeLookup != nil {
 		if localized, ok := r.localeLookup(code, locale); ok && localized != "" {
 			message = localized
 		}
 	}
-	WriteCodeHTTP(w, httpStatus, code, message, details, fixHint)
+	WriteCodeHTTPWithOptions(w, httpStatus, code, message, opts...)
 }
 
 // WriteHTTP writes an error as a unified JSON envelope to a standard http.ResponseWriter.
