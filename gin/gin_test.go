@@ -2,15 +2,18 @@ package solumgin
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	solumerrors "github.com/dervgen/solum/core/errors"
 	"github.com/dervgen/solum/core/health"
 	"github.com/dervgen/solum/core/httpmw"
 	"github.com/dervgen/solum/core/spa"
+	"github.com/dervgen/solum/core/tenant"
 	"github.com/dervgen/solum/server/authmw"
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
@@ -97,5 +100,50 @@ func TestSolumGinAdapters(t *testing.T) {
 	r.ServeHTTP(recSPA, httptest.NewRequest(http.MethodGet, "/dashboard", http.NoBody))
 	if recSPA.Code != http.StatusOK {
 		t.Fatalf("expected 200 on SPA route, got %d", recSPA.Code)
+	}
+}
+
+func TestSolumGin_RequestIDEnvelopeAndTenantScope(t *testing.T) {
+	r := gin.New()
+	r.Use(RequestID(), TenantScope())
+	r.GET("/err", func(c *gin.Context) {
+		RespondErrorWithHint(c, http.StatusBadRequest, solumerrors.ECBadRequest, "bad input", nil, "provide X-Org-ID")
+	})
+	r.GET("/tenant", func(c *gin.Context) {
+		s := TenantScopeFromGin(c)
+		c.JSON(http.StatusOK, gin.H{"org": s.OrgID, "ws": s.WorkspaceID, "user": s.UserID, "legacy": s.UsedLegacyTenantHeader})
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/err", http.NoBody)
+	req.Header.Set(httpmw.RequestIDHeader, "req-gin-435")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", rec.Code)
+	}
+	var env solumerrors.Envelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode envelope: %v", err)
+	}
+	if env.Error.RequestID != "req-gin-435" || env.Error.AgentFixHint != "provide X-Org-ID" {
+		t.Fatalf("unexpected envelope: %+v", env.Error)
+	}
+
+	reqT := httptest.NewRequest(http.MethodGet, "/tenant", http.NoBody)
+	reqT.Header.Set(tenant.HeaderOrgID, "org_a")
+	reqT.Header.Set(tenant.HeaderLegacyTenantID, "org_old")
+	reqT.Header.Set(tenant.HeaderWorkspaceID, "ws_1")
+	reqT.Header.Set(tenant.HeaderUserID, "u_9")
+	recT := httptest.NewRecorder()
+	r.ServeHTTP(recT, reqT)
+	if recT.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", recT.Code)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(recT.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode tenant body: %v", err)
+	}
+	if body["org"] != "org_a" || body["ws"] != "ws_1" || body["user"] != "u_9" || body["legacy"] != false {
+		t.Fatalf("unexpected tenant response: %+v", body)
 	}
 }
