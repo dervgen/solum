@@ -105,15 +105,28 @@ func NewHandler(store Store, opts HandlerOptions) http.Handler {
 	return mux
 }
 
+func extractTelemetryScopeHeaders(r *http.Request) (string, string) {
+	org := strings.TrimSpace(r.Header.Get("X-Org-ID"))
+	if org == "" {
+		org = strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
+	}
+	ws := strings.TrimSpace(r.Header.Get("X-Workspace-ID"))
+	if ws == "" {
+		ws = strings.TrimSpace(r.Header.Get("X-Project-ID"))
+	}
+	return org, ws
+}
+
 func (h *handler) resolveScope(r *http.Request) (string, string, error) {
 	if h.opts.TenantResolver != nil {
 		t, p := h.opts.TenantResolver(r)
 		return t, p, nil
 	}
+	org, ws := extractTelemetryScopeHeaders(r)
 	if h.opts.TrustHeaderScope {
-		return strings.TrimSpace(r.Header.Get("X-Tenant-ID")), strings.TrimSpace(r.Header.Get("X-Project-ID")), nil
+		return org, ws, nil
 	}
-	if strings.TrimSpace(r.Header.Get("X-Tenant-ID")) != "" || strings.TrimSpace(r.Header.Get("X-Project-ID")) != "" {
+	if org != "" || ws != "" {
 		return "", "", errUntrustedScopeHeaders
 	}
 	return "", "", nil
@@ -125,7 +138,6 @@ func (h *handler) ingestOptions() IngestOptions {
 
 func (h *handler) decodeJSONBody(r *http.Request, dst any) (int, error) {
 	defer func() {
-		_, _ = io.Copy(io.Discard, r.Body)
 		_ = r.Body.Close()
 	}()
 	if ct := strings.ToLower(strings.TrimSpace(r.Header.Get(headerContentType))); ct != "" &&

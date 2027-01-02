@@ -90,7 +90,7 @@ func NewHTTPClient(opts HTTPOptions) (*HTTPClient, error) {
 	hc := opts.HTTPClient
 	if hc == nil {
 		if opts.AllowLoopbackHTTP {
-			hc = &http.Client{Timeout: defaultHTTPTimeout}
+			hc = netguard.NewSafeHTTPClient(defaultHTTPTimeout, netguard.Policy{AllowLoopback: true})
 		} else {
 			hc = netguard.NewSafeHTTPClient(defaultHTTPTimeout)
 		}

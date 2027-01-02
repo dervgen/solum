@@ -1760,6 +1760,503 @@
       0.25
     ]
   },
+  "G7_affine_transform3_dual_offset_and_shading_frame": {
+    "shear_composition_case": {
+      "parent_trs": {
+        "translation": [
+          1.0,
+          -2.0,
+          3.0
+        ],
+        "rotation_xyzw": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          2.0,
+          1.0,
+          1.0
+        ]
+      },
+      "child_trs": {
+        "translation": [
+          0.5,
+          1.5,
+          -0.25
+        ],
+        "rotation_xyzw": [
+          0.0,
+          0.0,
+          0.3826834323650898,
+          0.9238795325112867
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "expected_world_basis_col_major": [
+        1.4142135623730951,
+        0.7071067811865476,
+        0.0,
+        -1.4142135623730951,
+        0.7071067811865476,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "expected_world_origin": [
+        2.0,
+        -0.5,
+        2.75
+      ],
+      "expected_det3": 2.0,
+      "expected_basis_x_dot_y": -1.5,
+      "expected_row_major_3x4": [
+        1.4142135623730951,
+        -1.4142135623730951,
+        0.0,
+        2.0,
+        0.7071067811865476,
+        0.7071067811865476,
+        0.0,
+        -0.5,
+        0.0,
+        0.0,
+        1.0,
+        2.75
+      ],
+      "probe_point": [
+        1.0,
+        1.0,
+        0.0
+      ],
+      "expected_world_point": [
+        2.0,
+        0.9142135623730951,
+        2.75
+      ],
+      "input_normal": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "input_tangent_y": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "input_tangent_z": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "expected_world_normal": [
+        0.4472135954999579,
+        0.8944271909999159,
+        0.0
+      ],
+      "expected_world_tangent_y": [
+        -1.4142135623730951,
+        0.7071067811865476,
+        0.0
+      ],
+      "expected_world_tangent_z": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "mirror_reflection_case": {
+      "mirror_trs": {
+        "translation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation_xyzw": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          -2.0,
+          1.0,
+          1.0
+        ]
+      },
+      "expected_det3": -2.0,
+      "axis_x_input_normal": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "axis_x_expected_world_normal": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "diagonal_input_normal": [
+        0.7071067811865476,
+        0.7071067811865476,
+        0.0
+      ],
+      "diagonal_input_tangent": [
+        -0.7071067811865476,
+        0.7071067811865476,
+        0.0
+      ],
+      "diagonal_expected_world_normal": [
+        -0.4472135954999579,
+        0.8944271909999159,
+        0.0
+      ],
+      "mirror_shear_child_trs": {
+        "translation": [
+          0.25,
+          -0.5,
+          1.25
+        ],
+        "rotation_xyzw": [
+          0.0,
+          0.0,
+          0.3826834323650898,
+          0.9238795325112867
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "expected_mirror_shear_basis_col_major": [
+        -1.4142135623730951,
+        0.7071067811865476,
+        0.0,
+        1.4142135623730951,
+        0.7071067811865476,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "expected_mirror_shear_origin": [
+        -0.5,
+        -0.5,
+        1.25
+      ],
+      "expected_mirror_shear_det3": -2.0,
+      "mirror_shear_input_normal": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "expected_mirror_shear_world_normal": [
+        -0.4472135954999579,
+        0.8944271909999159,
+        0.0
+      ]
+    },
+    "row_major_3x4_roundtrip_case": {
+      "row_major_3x4": [
+        1.25,
+        -0.5,
+        0.75,
+        10.5,
+        0.25,
+        2.5,
+        -1.125,
+        -4.25,
+        -0.375,
+        0.625,
+        1.5,
+        8.75
+      ],
+      "expected_basis_col_major": [
+        1.25,
+        0.25,
+        -0.375,
+        -0.5,
+        2.5,
+        0.625,
+        0.75,
+        -1.125,
+        1.5
+      ],
+      "expected_origin": [
+        10.5,
+        -4.25,
+        8.75
+      ]
+    },
+    "dual_offset_non_inheritance_case": {
+      "parent_world_trs": {
+        "translation": [
+          1.0,
+          2.0,
+          -3.0
+        ],
+        "rotation_xyzw": [
+          0.0,
+          0.7071067811865475,
+          0.0,
+          0.7071067811865476
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "parent_object_offset_trs": {
+        "translation": [
+          10.0,
+          -5.0,
+          2.0
+        ],
+        "rotation_xyzw": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          0.5,
+          2.0,
+          1.0
+        ]
+      },
+      "child_parent_offset_trs": {
+        "translation": [
+          0.0,
+          1.5,
+          0.0
+        ],
+        "rotation_xyzw": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "child_local_trs": {
+        "translation": [
+          0.0,
+          0.0,
+          -2.0
+        ],
+        "rotation_xyzw": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "child_object_offset_trs": {
+        "translation": [
+          0.0,
+          -0.5,
+          0.0
+        ],
+        "rotation_xyzw": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "expected_parent_geom_basis_col_major": [
+        0.0,
+        0.0,
+        -0.5,
+        0.0,
+        2.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      "expected_parent_geom_origin": [
+        3.0,
+        -3.0,
+        -13.0
+      ],
+      "expected_child_world_basis_col_major": [
+        0.0,
+        0.0,
+        -1.0,
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      "expected_child_world_origin": [
+        -1.0,
+        3.5,
+        -3.0
+      ],
+      "expected_child_geom_basis_col_major": [
+        0.0,
+        0.0,
+        -1.0,
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      "expected_child_geom_origin": [
+        -1.0,
+        3.0,
+        -3.0
+      ]
+    },
+    "shading_frame_mikkt_cases": [
+      {
+        "name": "upright_quad_top_left_unmirrored_green_up",
+        "normal_ws": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "tangent_ws_xyzw": [
+          1.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "expected_t": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "expected_b": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "expected_n": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "sample_local_vec": [
+          0.2,
+          0.8,
+          0.565685424949238
+        ],
+        "expected_world_vec": [
+          0.2,
+          0.8,
+          0.565685424949238
+        ],
+        "expected_cos_theta": 0.565685424949238
+      },
+      {
+        "name": "upright_quad_top_left_mirrored_uv",
+        "normal_ws": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "tangent_ws_xyzw": [
+          1.0,
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "expected_t": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "expected_b": [
+          0.0,
+          -1.0,
+          0.0
+        ],
+        "expected_n": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "sample_local_vec": [
+          0.2,
+          0.8,
+          0.565685424949238
+        ],
+        "expected_world_vec": [
+          0.2,
+          -0.8,
+          0.565685424949238
+        ],
+        "expected_cos_theta": 0.565685424949238
+      },
+      {
+        "name": "asymmetric_tilted_frame_roundtrip",
+        "normal_ws": [
+          0.3030457633656632,
+          0.8081220356417687,
+          0.5050762722761053
+        ],
+        "tangent_ws_xyzw": [
+          0.9,
+          -0.2,
+          0.3,
+          1.0
+        ],
+        "expected_t": [
+          0.8790545125674859,
+          -0.44171395905132377,
+          0.1793096269416265
+        ],
+        "expected_b": [
+          0.36800330058419617,
+          0.38965055355973705,
+          -0.8442428660460971
+        ],
+        "expected_n": [
+          0.3030457633656632,
+          0.8081220356417687,
+          0.5050762722761053
+        ],
+        "sample_local_vec": [
+          0.3522082237986393,
+          -0.5534700659692904,
+          0.7547319081399414
+        ],
+        "expected_world_vec": [
+          0.3346497246810134,
+          0.23868027944163595,
+          0.9116146587108966
+        ],
+        "expected_cos_theta": 0.7547319081399414
+      }
+    ]
+  },
   "extended_spatial_invariants": {
     "INV_06_envmap_longitude_cases": [
       {

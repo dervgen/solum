@@ -21,7 +21,7 @@ related_repos: [solum, all-overview, aether, passport, foundary, castra, asset-v
 | 模块分层 | 16 个独立 Go 子模块（各自独立 `go.mod`，无根 `go.mod`） | 核心职责与依赖边界 |
 |---|---|---|
 | **零外部依赖纯标准库核 (3)** | `core` · `hdr` · `telemetry` | `core`（36 包：`authcontract`/`coord`/`envelope`/`errors`/`health`/`httpmw`/`leasefsm`/`netguard`/`redact`/`runtimeguard`/`tenant`/`uuidv7`/`vfs`/`worktree` 等，0 外依）；`hdr`（纯 Go EXR v2/PNG/AgX/ACES/SSIM/FLIP/64 MiB 租户隔离 `FrameCache`，0 外依）；`telemetry`（OTLP/HTTP JSON/LTTB/SSE/JSONL WAL，0 外依）。 |
-| **极简系统与测试层 (4)** | `updater` · `pal` · `sandbox` · `testkit` | `updater`（Ed25519+SHA-256 原子升级与防回滚，仅依赖 `solum/core`）；`pal`（CoW/IPC/进程组/硬件探针）；`sandbox`（Linux `bwrap` + SSRF 过滤 UDS 代理）；`testkit`（临时 OIDC/JWKS、Toxiproxy Chaos DSL、合约断言）。 |
+| **极简系统与测试层 (4)** | `updater` · `pal` · `sandbox` · `testkit` | `updater`（Ed25519+SHA-256 原子升级与防回滚，仅依赖 `solum/core`）；`pal`（CoW/IPC/进程组/硬件探针 `hwprobe`）；`sandbox`（Linux `bwrap` + SSRF 过滤 UDS 代理）；`testkit`（临时 OIDC/JWKS、`mockbin`、Toxiproxy Chaos DSL、合约断言）。 |
 | **服务端与协议层 (4)** | `server` · `mcp` · `otel` · `grpcutil` | `server`（纯 `net/http`：`authmw`/`config`/`httpserver`/`oidcsso`/`m2m`/`log`，零 Gin/PG/Redis/gRPC）；`mcp`（Streamable HTTP `2024-11-05..2026-01-26` + `stdio` + OAuth 2.1 RFC 9728 + `CompositeDispatcher`）；`otel`（OTLP gRPC 遥测，零 Gin）；`grpcutil`（gRPC 拦截器）。 |
 | **存储与专有适配器层 (5)** | `pg` · `redis` · `gin` · `pakvfs` · `rtc` | `pg`（`pgx/v5` + 咨询锁迁移 + `auditpg`/`eventsource`）；`redis`（`go-redis/v9` 限流/吊销/OIDC State）；`gin`（薄 Gin 适配器）；`pakvfs`（zstd/lz4 `.pak` VFS）；`rtc`（`pion/webrtc/v4`）。 |
 
