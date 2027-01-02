@@ -461,6 +461,7 @@ func TestParseConventionJSON_FailClosed(t *testing.T) {
 		`{"handedness":"RightHanded","up":"+Y","forward":"-Z","depth_dir":null}`,
 		`{"handedness":"RightHanded","up":"+Y","forward":"-Z","clip_y":null}`,
 		`{"handedness":"RightHanded","up":"+Y","forward":"-Z","wire_quat_order":null}`,
+		`{"handedness":"RightHanded","up":"+Y","forward":"-Z","extrinsics_kind":null}`,
 		`{"handedness":"RightHanded","up":"+Y","forward":"-Z","meters_per_unit":null}`,
 		// Explicit empty strings
 		`{"handedness":"","up":"+Y","forward":"-Z"}`,
@@ -468,6 +469,7 @@ func TestParseConventionJSON_FailClosed(t *testing.T) {
 		`{"handedness":"RightHanded","up":"+Y","forward":""}`,
 		`{"handedness":"RightHanded","up":"+Y","forward":"-Z","unit":""}`,
 		`{"handedness":"RightHanded","up":"+Y","forward":"-Z","wire_quat_order":""}`,
+		`{"handedness":"RightHanded","up":"+Y","forward":"-Z","extrinsics_kind":""}`,
 		// Wrong field types
 		`{"handedness":123,"up":"+Y","forward":"-Z"}`,
 		`{"handedness":"RightHanded","up":["+Y"],"forward":"-Z"}`,
@@ -487,6 +489,7 @@ func TestParseConventionJSON_FailClosed(t *testing.T) {
 		`{"handedness":"RightHanded","up":"+Y","forward":"-Z","unit":"METER"}`,
 		`{"handedness":"RightHanded","up":"+Y","forward":"-Z","unit":"meter","meters_per_unit":0.01}`,
 		`{"handedness":"RightHanded","up":"+Y","forward":"-Z","wire_quat_order":"wxyz"}`,
+		`{"handedness":"RightHanded","up":"+Y","forward":"-Z","extrinsics_kind":"InvalidKind"}`,
 		`{"handedness":"RightHanded","up":"+Y","forward":"-Z","front_face":"Invalid"}`,
 		`{"handedness":"RightHanded","up":"+Y","forward":"-Z","uv_origin":"Center"}`,
 		`{"handedness":"RightHanded","up":"+Y","forward":"-Z","normal_map_y":"Vulkan"}`,

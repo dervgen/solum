@@ -20,6 +20,9 @@ type Quat struct {
 	X, Y, Z, W float64
 }
 
+// QuatXYZW is a type alias for Quat emphasizing canonical [X, Y, Z, W] wire layout.
+type QuatXYZW = Quat
+
 // Mat3 is a double-precision 3x3 matrix stored in row-major order: m[row*3 + col].
 type Mat3 [9]float64
 
@@ -40,6 +43,7 @@ type MeshBuffers struct {
 // BasisTransform is a pure-function, invertible orthogonal basis and unit-scale
 // converter between a source Convention and DervGen's Canonical space.
 type BasisTransform struct {
+	ExtrinsicsKind     ExtrinsicsKind
 	ToCanonicalBasis   Mat3
 	FromCanonicalBasis Mat3
 	Det                float64
@@ -171,7 +175,13 @@ func NewBasisTransform(c Convention) (BasisTransform, error) {
 	flipsTangentW := isReflected != flipsUvV
 	flipsNormalG := c.NormalMapY == NormalMapYDirectXMinusY
 
+	extKind := c.ExtrinsicsKind
+	if extKind == "" {
+		extKind = ExtrinsicsCameraToWorld
+	}
+
 	return BasisTransform{
+		ExtrinsicsKind:     extKind,
 		ToCanonicalBasis:   toBasis,
 		FromCanonicalBasis: fromBasis,
 		Det:                det,

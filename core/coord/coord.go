@@ -1,9 +1,11 @@
 // Package coord defines DervGen's canonical cross-language coordinate system
-// constants, CoordConvention v2 wire JSON validation, 10 standard presets,
-// pure-function invertible BasisTransform, WithCoordSystem boundary scopes,
-// and zero-allocation 3D semantic transforms aligned with
-// `all-overview/schemas/coordinate_system_contract.v2.json` and
-// `all-overview/architecture/coordinate-system-standards.md` (PLAN-0310).
+// constants, CoordConvention v2 wire JSON validation, 14 standard presets
+// (10 v2 baseline + 4 v2.8 extended DCC/vision presets), pure-function
+// invertible BasisTransform, WithCoordSystem boundary scopes, double-precision
+// WGS84/ECEF/ENU geodetic transforms, SO(3) Lie algebra, quaternion mirroring
+// and sequence unwrapping, and zero-allocation 3D semantic transforms aligned
+// with `all-overview/schemas/coordinate_system_contract.v2.json` and
+// `all-overview/architecture/coordinate-system-standards.md` (PLAN-0310 / PLAN-0425).
 package coord
 
 import (
@@ -63,22 +65,51 @@ const (
 	ClipYDown = "Down"
 )
 
-// Preset identifies one of the 10 authoritative coordinate system presets
+// ExtrinsicsKind explicitly distinguishes camera-to-world (c2w) from
+// world-to-camera (w2c) camera extrinsics conventions (CT-14 / v2.8).
+type ExtrinsicsKind string
+
+// Supported camera extrinsics kinds.
+const (
+	ExtrinsicsCameraToWorld ExtrinsicsKind = "CameraToWorld"
+	ExtrinsicsWorldToCamera ExtrinsicsKind = "WorldToCamera"
+)
+
+// String returns the canonical contract name of k.
+func (k ExtrinsicsKind) String() string {
+	return string(k)
+}
+
+// Preset identifies one of the authoritative coordinate system presets
 // defined in `schemas/coordinate_system_contract.v2.json`.
 type Preset string
 
-// Built-in coordinate system presets (all 10 presets from contract v2).
+// String returns the canonical contract name of p.
+func (p Preset) String() string {
+	return string(p)
+}
+
+// Convention returns the authoritative Convention for preset p.
+func (p Preset) Convention() (Convention, error) {
+	return PresetConvention(p)
+}
+
+// Built-in coordinate system presets (10 v2 baseline + 4 v2.8 extended DCC/vision presets).
 const (
-	PresetDervGenCanonical Preset = "DervGenCanonical"
-	PresetBlenderZUp       Preset = "BlenderZUp"
-	PresetUnrealLHZUpCm    Preset = "UnrealLHZUpCm"
-	PresetUnityLHYUp       Preset = "UnityLHYUp"
-	PresetOpenCV           Preset = "OpenCV"
-	PresetVulkanNDC        Preset = "VulkanNDC"
-	PresetDirectX          Preset = "DirectX"
-	PresetWoW              Preset = "WoW"
-	PresetOpenUSDDefaultCm Preset = "OpenUSDDefaultCm"
-	PresetGltf2Asset       Preset = "Gltf2Asset"
+	PresetDervGenCanonical    Preset = "DervGenCanonical"
+	PresetBlenderZUp          Preset = "BlenderZUp"
+	PresetUnrealLHZUpCm       Preset = "UnrealLHZUpCm"
+	PresetUnityLHYUp          Preset = "UnityLHYUp"
+	PresetOpenCV              Preset = "OpenCV"
+	PresetVulkanNDC           Preset = "VulkanNDC"
+	PresetDirectX             Preset = "DirectX"
+	PresetWoW                 Preset = "WoW"
+	PresetOpenUSDDefaultCm    Preset = "OpenUSDDefaultCm"
+	PresetGltf2Asset          Preset = "Gltf2Asset"
+	PresetMayaRHYUpCm         Preset = "MayaRH_YUp_Cm"
+	PresetHoudiniRHYUpRowVec  Preset = "HoudiniRH_YUp_RowVec"
+	PresetThreeDsMaxRHZUpInch Preset = "ThreeDsMaxRH_ZUp_Inch"
+	PresetColmapOpenCVW2C     Preset = "ColmapOpenCV_W2C"
 )
 
 // Sentinel errors returned on invalid coordinate conventions, presets, or mesh inputs.
@@ -96,22 +127,24 @@ var (
 // meters_per_unit != 1.0, and encode clip depth_range as "ZeroToOne" or "NegOneToOne" matching
 // aether (coord_frame.h) and tecton (coord-wire.ts).
 type Convention struct {
-	Handedness    string  `json:"handedness"`
-	Up            string  `json:"up"`
-	Forward       string  `json:"forward"`
-	AssetFront    string  `json:"asset_front,omitempty"`
-	Unit          string  `json:"unit,omitempty"`
-	FrontFace     string  `json:"front_face,omitempty"`
-	UvOrigin      string  `json:"uv_origin,omitempty"`
-	NormalMapY    string  `json:"normal_map_y,omitempty"`
-	DepthRange    string  `json:"depth_range,omitempty"`
-	DepthDir      string  `json:"depth_dir,omitempty"`
-	ClipY         string  `json:"clip_y,omitempty"`
-	WireQuatOrder string  `json:"wire_quat_order,omitempty"`
-	MetersPerUnit float64 `json:"meters_per_unit,omitempty"`
+	Handedness     string         `json:"handedness"`
+	Up             string         `json:"up"`
+	Forward        string         `json:"forward"`
+	AssetFront     string         `json:"asset_front,omitempty"`
+	Unit           string         `json:"unit,omitempty"`
+	FrontFace      string         `json:"front_face,omitempty"`
+	UvOrigin       string         `json:"uv_origin,omitempty"`
+	NormalMapY     string         `json:"normal_map_y,omitempty"`
+	DepthRange     string         `json:"depth_range,omitempty"`
+	DepthDir       string         `json:"depth_dir,omitempty"`
+	ClipY          string         `json:"clip_y,omitempty"`
+	WireQuatOrder  string         `json:"wire_quat_order,omitempty"`
+	ExtrinsicsKind ExtrinsicsKind `json:"extrinsics_kind,omitempty"`
+	MetersPerUnit  float64        `json:"meters_per_unit,omitempty"`
 }
 
-// AllPresets returns all 10 built-in coordinate presets in contract order without heap allocation.
+// AllPresets returns the 10 v2 baseline coordinate presets in contract order without
+// heap allocation. Signature is preserved for backward compatibility (X425-03).
 func AllPresets() [10]Preset {
 	return [10]Preset{
 		PresetDervGenCanonical,
@@ -124,6 +157,27 @@ func AllPresets() [10]Preset {
 		PresetWoW,
 		PresetOpenUSDDefaultCm,
 		PresetGltf2Asset,
+	}
+}
+
+// AllPresetsV28 returns all 14 v2.8 coordinate presets (the 10 v2 baseline presets
+// followed by the 4 v2.8 extended DCC/vision presets) without heap allocation.
+func AllPresetsV28() [14]Preset {
+	return [14]Preset{
+		PresetDervGenCanonical,
+		PresetBlenderZUp,
+		PresetUnrealLHZUpCm,
+		PresetUnityLHYUp,
+		PresetOpenCV,
+		PresetVulkanNDC,
+		PresetDirectX,
+		PresetWoW,
+		PresetOpenUSDDefaultCm,
+		PresetGltf2Asset,
+		PresetMayaRHYUpCm,
+		PresetHoudiniRHYUpRowVec,
+		PresetThreeDsMaxRHZUpInch,
+		PresetColmapOpenCVW2C,
 	}
 }
 
@@ -156,7 +210,8 @@ func Canonical() Convention {
 	}
 }
 
-// PresetConvention returns the authoritative Convention for one of the 10 built-in presets.
+// PresetConvention returns the authoritative Convention for any built-in preset
+// (all 10 v2 baseline presets and 4 v2.8 extended DCC/vision presets).
 func PresetConvention(preset Preset) (Convention, error) {
 	switch preset {
 	case PresetDervGenCanonical:
@@ -295,6 +350,64 @@ func PresetConvention(preset Preset) (Convention, error) {
 			WireQuatOrder: CanonicalWireQuatOrder,
 			MetersPerUnit: 1.0,
 		}, nil
+	case PresetMayaRHYUpCm:
+		return Convention{
+			Handedness:    HandednessRight,
+			Up:            AxisPosY,
+			Forward:       AxisNegZ,
+			AssetFront:    AxisPosZ,
+			FrontFace:     FrontFaceCCW,
+			UvOrigin:      UvOriginBottomLeft,
+			NormalMapY:    NormalMapYOpenGLPlusY,
+			DepthRange:    DepthRangeZeroToOne,
+			ClipY:         ClipYUp,
+			WireQuatOrder: CanonicalWireQuatOrder,
+			MetersPerUnit: 0.01,
+		}, nil
+	case PresetHoudiniRHYUpRowVec:
+		return Convention{
+			Handedness:    HandednessRight,
+			Up:            AxisPosY,
+			Forward:       AxisNegZ,
+			AssetFront:    AxisPosZ,
+			Unit:          CanonicalUnit,
+			FrontFace:     FrontFaceCCW,
+			UvOrigin:      UvOriginBottomLeft,
+			NormalMapY:    NormalMapYOpenGLPlusY,
+			DepthRange:    DepthRangeZeroToOne,
+			ClipY:         ClipYUp,
+			WireQuatOrder: CanonicalWireQuatOrder,
+			MetersPerUnit: 1.0,
+		}, nil
+	case PresetThreeDsMaxRHZUpInch:
+		return Convention{
+			Handedness:    HandednessRight,
+			Up:            AxisPosZ,
+			Forward:       AxisPosY,
+			AssetFront:    AxisNegY,
+			FrontFace:     FrontFaceCCW,
+			UvOrigin:      UvOriginBottomLeft,
+			NormalMapY:    NormalMapYOpenGLPlusY,
+			DepthRange:    DepthRangeZeroToOne,
+			ClipY:         ClipYUp,
+			WireQuatOrder: CanonicalWireQuatOrder,
+			MetersPerUnit: 0.0254,
+		}, nil
+	case PresetColmapOpenCVW2C:
+		return Convention{
+			Handedness:     HandednessRight,
+			Up:             AxisNegY,
+			Forward:        AxisPosZ,
+			Unit:           CanonicalUnit,
+			FrontFace:      FrontFaceCCW,
+			UvOrigin:       UvOriginTopLeft,
+			NormalMapY:     NormalMapYOpenGLPlusY,
+			DepthRange:     DepthRangeZeroToOne,
+			ClipY:          ClipYDown,
+			WireQuatOrder:  CanonicalWireQuatOrder,
+			ExtrinsicsKind: ExtrinsicsWorldToCamera,
+			MetersPerUnit:  1.0,
+		}, nil
 	default:
 		return Convention{}, fmt.Errorf("%w: %q", ErrUnknownPreset, preset)
 	}
@@ -336,7 +449,8 @@ func (c Convention) IsCanonical() bool {
 		(c.DepthRange == "" || c.DepthRange == CanonicalDepthRange) &&
 		(c.DepthDir == "" || c.DepthDir == CanonicalDepthDir) &&
 		(c.ClipY == "" || c.ClipY == CanonicalClipY) &&
-		(c.WireQuatOrder == "" || c.WireQuatOrder == CanonicalWireQuatOrder)
+		(c.WireQuatOrder == "" || c.WireQuatOrder == CanonicalWireQuatOrder) &&
+		(c.ExtrinsicsKind == "" || c.ExtrinsicsKind == ExtrinsicsCameraToWorld)
 }
 
 // Validate verifies that c uses recognized v2 convention values, non-collinear cardinal
@@ -393,6 +507,9 @@ func (c Convention) Validate() error {
 	if c.WireQuatOrder != "" && c.WireQuatOrder != CanonicalWireQuatOrder {
 		return fmt.Errorf("%w: unsupported wire_quat_order %q (must be %q)", ErrInvalidConvention, c.WireQuatOrder, CanonicalWireQuatOrder)
 	}
+	if c.ExtrinsicsKind != "" && c.ExtrinsicsKind != ExtrinsicsCameraToWorld && c.ExtrinsicsKind != ExtrinsicsWorldToCamera {
+		return fmt.Errorf("%w: unsupported extrinsics_kind %q", ErrInvalidConvention, c.ExtrinsicsKind)
+	}
 	return nil
 }
 
@@ -433,6 +550,7 @@ func ParseConventionJSON(raw []byte) (Convention, error) {
 		fieldDepthDir
 		fieldClipY
 		fieldWireQuatOrder
+		fieldExtrinsicsKind
 		fieldMetersPerUnit
 	)
 
@@ -458,9 +576,10 @@ func ParseConventionJSON(raw []byte) (Convention, error) {
 		}
 
 		var (
-			bit       uint16
-			strTarget *string
-			isFloat   bool
+			bit          uint16
+			strTarget    *string
+			isFloat      bool
+			isExtrinsics bool
 		)
 		switch key {
 		case "handedness":
@@ -487,6 +606,8 @@ func ParseConventionJSON(raw []byte) (Convention, error) {
 			bit, strTarget = fieldClipY, &c.ClipY
 		case "wire_quat_order":
 			bit, strTarget = fieldWireQuatOrder, &c.WireQuatOrder
+		case "extrinsics_kind":
+			bit, isExtrinsics = fieldExtrinsicsKind, true
 		case "meters_per_unit":
 			bit, isFloat = fieldMetersPerUnit, true
 		default:
@@ -519,7 +640,11 @@ func ParseConventionJSON(raw []byte) (Convention, error) {
 		if s == "" {
 			return Convention{}, fmt.Errorf("%w: field %q must not be empty", ErrInvalidConvention, key)
 		}
-		*strTarget = s
+		if isExtrinsics {
+			c.ExtrinsicsKind = ExtrinsicsKind(s)
+		} else {
+			*strTarget = s
+		}
 	}
 
 	var endTok json.Token
