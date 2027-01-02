@@ -1,7 +1,7 @@
 ---
 type: Documentation
-title: "Solum — Unified Go 1.27.4 Layer 0/1 Open-Source Foundation Library"
-description: "Apache-2.0 Go 1.27.4 multi-module foundation library (16 CRP-isolated modules) providing zero-dependency core primitives (including core/lasset), HTTP/OIDC/OTel/MCP servers, PG/Redis adapters, PAL, sandbox, updater, HDR, and OTLP telemetry."
+title: "Solum — Unified Go 1.27.5 Layer 0/1 Open-Source Foundation Library"
+description: "Apache-2.0 Go 1.27.5 multi-module foundation library (16 CRP-isolated modules) providing zero-dependency core primitives (including core/lasset), HTTP/OIDC/OTel/MCP servers, PG/Redis adapters, PAL, sandbox, updater, HDR, and OTLP telemetry."
 status: active
 stale_after: 2027-12-29T00:00:00Z
 tags: [solum, go, foundation, multi_module, apache2]
@@ -10,7 +10,7 @@ related_repos: [solum]
 
 # Solum
 
-> *Solum* (Latin: foundation, ground) — Unified Go 1.27.4 Layer 0/1 open-source foundation library (Apache-2.0). Toolchain baseline SSOT: `toolchains-and-environments-overview.md`.
+> *Solum* (Latin: foundation, ground) — Unified Go 1.27.5 Layer 0/1 open-source foundation library (Apache-2.0). Toolchain baseline SSOT: `toolchains-and-environments-overview.md`.
 
 Solum is Go's counterpart to `aether` (C++20 Layer 0) and `tecton` (TypeScript/React Layer 2), organized as strictly isolated Go Multi-Modules (`go.mod` per module) to enforce the Common Reuse Principle (CRP) and zero transitive dependency bloat.
 

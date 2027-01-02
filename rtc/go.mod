@@ -1,6 +1,6 @@
 module github.com/dervgen/solum/rtc
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/pion/webrtc/v4 v4.2.29

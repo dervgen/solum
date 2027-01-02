@@ -1,7 +1,7 @@
 ---
 type: Guide
 title: "solum 核心手册：核心概念、规则、隐含约定与核心流程"
-description: "DervGen Layer 1 开源 Go 1.27.4 多模块公共基础底座 solum 的核心手册，涵盖 16 个 CRP 物理隔离模块、Apache-2.0 净室规范、coord 黄金向量对齐与零 replace 本地联调隐含约定。"
+description: "DervGen Layer 1 开源 Go 1.27.5 多模块公共基础底座 solum 的核心手册，涵盖 16 个 CRP 物理隔离模块、Apache-2.0 净室规范、coord 黄金向量对齐与零 replace 本地联调隐含约定。"
 tags: [handbook, core-concepts, rules, conventions, workflows, solum]
 status: active
 last_revised: 2027-01-02
@@ -9,9 +9,9 @@ stale_after: 2027-07-02T00:00:00Z
 related_repos: [solum, all-overview, aether, passport, foundary, castra, asset-vault, render-farm, agent-arca, graft-common, forgekit, grand-studio, kalpa, soma]
 ---
 
-# `solum` 核心手册（Layer 1 · Go 1.27.4 多模块开源公共底座）
+# `solum` 核心手册（Layer 1 · Go 1.27.5 多模块开源公共底座）
 
-> **仓库定位**：DervGen 全生态唯一 Go `1.27.4` 开源 Multi-Module 公共基础库（Apache-2.0，GitHub-Only 分发，全面替代已归档 `cloudbase` 与 `traceboard` 服务端），与 `aether`（C++20）及 `tecton`（TS/React）并列全生态三语言底座。
+> **仓库定位**：DervGen 全生态唯一 Go `1.27.5` 开源 Multi-Module 公共基础库（Apache-2.0，GitHub-Only 分发，全面替代已归档 `cloudbase` 与 `traceboard` 服务端），与 `aether`（C++20）及 `tecton`（TS/React）并列全生态三语言底座。
 > **关联 Review 技能**：[`.agents/skills/solum-review/SKILL.md`](../.agents/skills/solum-review/SKILL.md)
 
 ---
@@ -39,7 +39,7 @@ related_repos: [solum, all-overview, aether, passport, foundary, castra, asset-v
    - `server/go.mod` 严禁引入 `gin-gonic/gin`、`pion/webrtc`、`pgx`、`go-redis`、`grpc`、`OTLP gRPC`；`mcp/go.mod` 禁引 `gin`/`webrtc`；`sandbox/go.mod` 禁引 Docker/Moby。
    - **提交的 `go.mod` 严禁残留 `replace => ../` 本地指令**，且仓库根目录不提交 `go.mod` 或 `go.work`。
 3. **禁令三方库 (`depguard` in `.golangci.yml`)**：永久禁用 `go.uber.org/automaxprocs`（改用 `solum/core/runtimeguard`）、`github.com/lib/pq`（改用 `pgx/v5`）、`github.com/spf13/viper`（改用 `solum/server/config`）、`go.uber.org/zap`（改用 `log/slog`）、`gorm.io/gorm`、`github.com/sourcegraph/conc`。
-4. **Google Go Style、内存对齐与防泄漏**：统一 Go `1.27.4`（`GOTOOLCHAIN=local`）；`.golangci.yml` 开启全量 `govet` 强制非测试结构体 **`fieldalignment`**、零内置标识符遮蔽（`min`/`max`/`len`/`cap`）、`errcheck` 校验类型断言与 `_` 丢弃；全部 12 个非零依模块（全部 45/45 非零依子包）单测以 `goleak.VerifyTestMain(m)` 100% 阻断 Goroutine 泄漏；进程组生命周期 100% 统一收敛至 `core/procgroup`。
+4. **Google Go Style、内存对齐与防泄漏**：统一 Go `1.27.5`（`GOTOOLCHAIN=local`）；`.golangci.yml` 开启全量 `govet` 强制非测试结构体 **`fieldalignment`**、零内置标识符遮蔽（`min`/`max`/`len`/`cap`）、`errcheck` 校验类型断言与 `_` 丢弃；全部 12 个非零依模块（全部 45/45 非零依子包）单测以 `goleak.VerifyTestMain(m)` 100% 阻断 Goroutine 泄漏；进程组生命周期 100% 统一收敛至 `core/procgroup`。
 5. **坐标系语义锁步 (`core/coord`)**：与 `all-overview/schemas/coordinate_system_contract.v2.json` 14 预设（10 基线 + 4 v2.8）及 `aether` 黄金向量 0 偏差对齐，显式区分 `ExtrinsicsCameraToWorld` 与 `ExtrinsicsWorldToCamera`。
 
 ---

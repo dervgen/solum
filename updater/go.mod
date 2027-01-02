@@ -1,5 +1,5 @@
 module github.com/dervgen/solum/updater
 
-go 1.27.4
+go 1.27.5
 
 require github.com/dervgen/solum/core v0.8.4
