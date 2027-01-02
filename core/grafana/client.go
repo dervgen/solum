@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dervgen/solum/core/netguard"
 )
 
 // Config holds the configuration for the Grafana API client.
@@ -104,7 +106,7 @@ func New(cfg Config) *Client {
 
 	return &Client{
 		cfg:  cfg,
-		http: &http.Client{Timeout: 30 * time.Second},
+		http: netguard.NewSafeHTTPClient(30*time.Second, netguard.Policy{AllowPrivate: true}),
 	}
 }
 
@@ -136,7 +138,7 @@ func (c *Client) CreateAnnotation(ctx context.Context, a Annotation) (*Annotatio
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBodyBytes)).Decode(&result); err != nil {
 		return nil, fmt.Errorf("grafana: decode response: %w", err)
 	}
-	_, _ = io.Copy(io.Discard, resp.Body)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	return &result, nil
 }
 
@@ -180,7 +182,7 @@ func (c *Client) ListAnnotations(ctx context.Context, query AnnotationQuery) ([]
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBodyBytes)).Decode(&annotations); err != nil {
 		return nil, fmt.Errorf("grafana: decode response: %w", err)
 	}
-	_, _ = io.Copy(io.Discard, resp.Body)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	return annotations, nil
 }
 
@@ -207,7 +209,7 @@ func (c *Client) DeleteAnnotation(ctx context.Context, id int64) error {
 
 func readGrafanaErrorBody(body io.Reader) string {
 	errBody, readErr := io.ReadAll(io.LimitReader(body, 512))
-	_, _ = io.Copy(io.Discard, body)
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, 64<<10))
 	if readErr != nil && len(errBody) == 0 {
 		return fmt.Sprintf("(failed to read error body: %v)", readErr)
 	}

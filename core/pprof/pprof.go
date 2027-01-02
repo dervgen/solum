@@ -10,6 +10,7 @@ import (
 	"net/http"
 	httppprof "net/http/pprof"
 	"net/netip"
+	"sync"
 	"time"
 )
 
@@ -20,8 +21,10 @@ type Config struct {
 	AllowNonLoopback bool   `env:"PPROF_ALLOW_NON_LOOPBACK" envDefault:"false" yaml:"allow_non_loopback"`
 }
 
-// NewMux constructs an isolated ServeMux with explicit pprof endpoints
-// without polluting http.DefaultServeMux.
+// NewMux constructs an isolated ServeMux with explicit pprof endpoints.
+// Note: Go's stdlib net/http/pprof package init() registers handlers on
+// http.DefaultServeMux as a side effect; callers should always serve production
+// traffic on an explicit http.NewServeMux() rather than http.DefaultServeMux.
 func NewMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /debug/pprof/", httppprof.Index)
@@ -52,10 +55,18 @@ func Start(cfg Config, logger *slog.Logger) (func(context.Context) error, net.Ad
 		Handler:           NewMux(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	var wg sync.WaitGroup
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		if serveErr := srv.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) && logger != nil {
 			logger.Error("pprof server stopped unexpectedly", slog.Any("error", serveErr))
 		}
 	}()
-	return srv.Shutdown, ln.Addr(), nil
+	shutdownFn := func(ctx context.Context) error {
+		err := srv.Shutdown(ctx)
+		wg.Wait()
+		return err
+	}
+	return shutdownFn, ln.Addr(), nil
 }

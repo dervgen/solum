@@ -493,13 +493,14 @@ func (g *GDrive) validateSessionURI(raw string) error {
 	}
 	scheme := strings.ToLower(parsed.Scheme)
 	if scheme == schemeHTTPS {
-		if baseParsed, bErr := url.Parse(g.uploadBaseURL); bErr == nil && baseParsed.Host != "" {
-			if strings.EqualFold(parsed.Host, baseParsed.Host) || strings.HasSuffix(strings.ToLower(parsed.Hostname()), ".googleapis.com") {
-				return nil
-			}
-			return fmt.Errorf("gdrive resumable untrusted session host %q: %w", parsed.Host, ErrUnsupportedScheme)
+		baseParsed, bErr := url.Parse(g.uploadBaseURL)
+		if bErr != nil || baseParsed.Host == "" {
+			return fmt.Errorf("gdrive resumable unconfigured upload base host: %w", ErrUnsupportedScheme)
 		}
-		return nil
+		if strings.EqualFold(parsed.Host, baseParsed.Host) || strings.HasSuffix(strings.ToLower(parsed.Hostname()), ".googleapis.com") {
+			return nil
+		}
+		return fmt.Errorf("gdrive resumable untrusted session host %q: %w", parsed.Host, ErrUnsupportedScheme)
 	}
 	// Allow plain HTTP only when matching an explicitly configured local/test uploadBaseURL.
 	if scheme == schemeHTTP {

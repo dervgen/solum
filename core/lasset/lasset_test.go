@@ -170,6 +170,7 @@ func TestPackFetchVerifyAndMirrorFallback(t *testing.T) {
 
 	dstRoot := t.TempDir()
 	res, err := lasset.Fetch(context.Background(), loaded, lasset.FetchOptions{
+		HTTPClient:  okSrv.Client(),
 		RepoRoot:    dstRoot,
 		PackageName: "demo",
 		EnvLookup: func(k string) string {
@@ -217,6 +218,7 @@ func TestNEG38102_SecurityGuards(t *testing.T) {
 				},
 			}
 			_, err := lasset.Fetch(context.Background(), m, lasset.FetchOptions{
+				HTTPClient:  srv.Client(),
 				RepoRoot:    t.TempDir(),
 				PackageName: "evil",
 			})
@@ -251,6 +253,7 @@ func TestNEG38102_SecurityGuards(t *testing.T) {
 				},
 			}
 			_, err := lasset.Fetch(context.Background(), m, lasset.FetchOptions{
+				HTTPClient:  srv.Client(),
 				RepoRoot:    t.TempDir(),
 				PackageName: "evil",
 			})
@@ -281,6 +284,7 @@ func TestNEG38102_SecurityGuards(t *testing.T) {
 			},
 		}
 		_, err := lasset.Fetch(context.Background(), m, lasset.FetchOptions{
+			HTTPClient:  srv.Client(),
 			RepoRoot:    t.TempDir(),
 			PackageName: "tampered",
 		})

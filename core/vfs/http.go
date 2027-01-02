@@ -31,7 +31,12 @@ const (
 // and netguard dial/redirect enforcement to block cloud metadata SSRF while permitting
 // private/loopback storage endpoints.
 func newDefaultStreamingHTTPClient() *http.Client {
-	policy := netguard.Policy{AllowPrivate: true}
+	policy := netguard.Policy{
+		AllowPrivate:                    true,
+		MaxRedirects:                    5,
+		BlockExternalToInternalRedirect: true,
+		StripAuthOnCrossHostRedirect:    true,
+	}
 	var tr *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok {
 		tr = base.Clone()

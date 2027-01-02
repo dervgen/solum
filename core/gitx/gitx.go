@@ -95,6 +95,7 @@ var protectedGitConfigKeys = map[string]bool{
 	"protocol.ext.allow":     true,
 	"protocol.allow":         true,
 	"uploadpack.packobjects": true,
+	"sequence.editor":        true,
 }
 
 var safeDefaultGitConfigKV = map[string]string{
@@ -123,7 +124,15 @@ func isProtectedGitConfigKV(kv string, allowSafeDefault bool) bool {
 	if protectedGitConfigKeys[key] {
 		return true
 	}
-	if strings.HasPrefix(key, "alias.") || strings.HasPrefix(key, "filter.") || strings.HasPrefix(key, "protocol.") || strings.HasPrefix(key, "credential.") {
+	if strings.HasPrefix(key, "alias.") ||
+		strings.HasPrefix(key, "filter.") ||
+		strings.HasPrefix(key, "protocol.") ||
+		strings.HasPrefix(key, "credential.") ||
+		strings.HasPrefix(key, "include.") ||
+		strings.HasPrefix(key, "includeif.") ||
+		strings.HasPrefix(key, "gpg.") ||
+		strings.HasPrefix(key, "diff.") ||
+		strings.HasPrefix(key, "merge.") {
 		return true
 	}
 	return false

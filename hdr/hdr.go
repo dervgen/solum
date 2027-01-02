@@ -240,10 +240,24 @@ func readComponent(format PixelFormat, src []byte) float32 {
 	}
 }
 
+func validateFrameBuffer(frame *DecodedFrame) error {
+	if frame == nil || frame.Width == 0 || frame.Height == 0 {
+		return fmt.Errorf("hdr: frame is empty")
+	}
+	pixelCount := uint64(frame.Width) * uint64(frame.Height)
+	if pixelCount > MaxImagePixels {
+		return fmt.Errorf("hdr: frame dimensions %dx%d exceed max pixels %d", frame.Width, frame.Height, MaxImagePixels)
+	}
+	if uint64(len(frame.RGBA)) < pixelCount*4 {
+		return fmt.Errorf("hdr: frame RGBA buffer too short (%d < %d)", len(frame.RGBA), pixelCount*4)
+	}
+	return nil
+}
+
 // RenderPNG converts the linear HDR frame into display-mapped sRGB PNG bytes.
 func RenderPNG(frame *DecodedFrame, opts RenderOptions) ([]byte, error) {
-	if frame == nil || frame.Width == 0 || frame.Height == 0 {
-		return nil, fmt.Errorf("hdr: cannot render empty frame")
+	if err := validateFrameBuffer(frame); err != nil {
+		return nil, err
 	}
 	opts = normalizeRenderOptions(opts)
 	exposureMul := math.Pow(2.0, clampFloat(opts.ExposureEV, -12.0, 12.0))
@@ -271,8 +285,8 @@ func RenderPNG(frame *DecodedFrame, opts RenderOptions) ([]byte, error) {
 
 // ProbePixel inspects exact linear values, luminance, EV, and mapped sRGB output at (x, y).
 func ProbePixel(frame *DecodedFrame, x, y uint32, opts RenderOptions) (PixelProbe, error) {
-	if frame == nil {
-		return PixelProbe{}, fmt.Errorf("hdr: frame is nil")
+	if err := validateFrameBuffer(frame); err != nil {
+		return PixelProbe{}, err
 	}
 	if x >= frame.Width || y >= frame.Height {
 		return PixelProbe{}, fmt.Errorf("hdr: probe (%d,%d) out of bounds %dx%d", x, y, frame.Width, frame.Height)
@@ -366,6 +380,12 @@ func CompareFrames(ref, cand *DecodedFrame, mode string, amplification float64, 
 func CompareFramesInSpace(ref, cand *DecodedFrame, mode, space string, amplification float64, thresholds map[string]float64) (CompareResult, error) {
 	if ref == nil || cand == nil {
 		return CompareResult{}, fmt.Errorf("hdr: both reference and candidate frames are required")
+	}
+	if err := validateFrameBuffer(ref); err != nil {
+		return CompareResult{}, fmt.Errorf("hdr: invalid reference frame: %w", err)
+	}
+	if err := validateFrameBuffer(cand); err != nil {
+		return CompareResult{}, fmt.Errorf("hdr: invalid candidate frame: %w", err)
 	}
 	if ref.Width != cand.Width || ref.Height != cand.Height {
 		return CompareResult{}, fmt.Errorf("hdr: dimension mismatch (%dx%d != %dx%d)", ref.Width, ref.Height, cand.Width, cand.Height)
@@ -497,6 +517,13 @@ func CompareFramesInSpace(ref, cand *DecodedFrame, mode, space string, amplifica
 	}
 
 	passed := evaluateThresholds(metrics, thresholds)
+	// Ensure no NaN/Inf metric values ever break JSON marshaling in HTTP handlers;
+	// evaluateThresholds has already evaluated raw metrics fail-closed above.
+	for k, v := range metrics {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			delete(metrics, k)
+		}
+	}
 	var pngBuf bytes.Buffer
 	if err := png.Encode(&pngBuf, diffImg); err != nil {
 		return CompareResult{}, fmt.Errorf("hdr: encode diff png: %w", err)
@@ -632,6 +659,9 @@ func evaluateThresholds(metrics, thresholds map[string]float64) bool {
 		}
 		if !ok {
 			continue
+		}
+		if math.IsNaN(val) || math.IsInf(val, 0) || math.IsNaN(limit) || math.IsInf(limit, 0) {
+			return false
 		}
 		if upperBound && val > limit {
 			return false
@@ -806,6 +836,9 @@ func toneKhronosPBRNeutral(r, g, b float64) (float64, float64, float64) {
 	peak := math.Max(cr, math.Max(cg, cb))
 	if peak < startCompression {
 		return clampUnit(cr), clampUnit(cg), clampUnit(cb)
+	}
+	if math.IsInf(peak, 1) {
+		return 1.0, 1.0, 1.0
 	}
 	newPeak := 1.0 - (d*d)/(peak+d-startCompression)
 	scale := 1.0

@@ -37,7 +37,7 @@ var (
 	reAuthBasic             = regexp.MustCompile(`(?i)\bBasic\s+[A-Za-z0-9+/=]+`)
 	reSensitiveCookieHeader = regexp.MustCompile(`(?i)\b((?:Cookie|Set-Cookie)\s*:\s*)(?:(?:[-A-Za-z0-9!#$%&'*+.^_|~]+=(?:\\"(?:\\\\.|[^"\\])*\\"|"(?:\\.|[^"\r\n])*"|'(?:\\.|[^'\r\n])*'|[^;\s}"']+)|[^;\r\n}"']+)(?:\s*;\s*(?:[-A-Za-z0-9!#$%&'*+.^_|~]+=(?:\\"(?:\\\\.|[^"\\])*\\"|"(?:\\.|[^"\r\n])*"|'(?:\\.|[^'\r\n])*'|[^;\s}"']+)|[^;\r\n}"']+))*|\\"(?:\\\\.|[^"\\])*\\"|"(?:\\.|[^"\r\n])*"|'(?:\\.|[^'\r\n])*')`)
 	reSensitiveHeader       = regexp.MustCompile(`(?i)\b((?:Authorization|X-Api-Key|Private-Token|X-Auth-Token|X-Access-Token|X-Gitlab-Token|X-Csrf-Token|X-Forwarded-Authorization|Proxy-Authorization)\s*:\s*)(?:\\"(?:\\\\.|[^"\\])*\\"|"(?:\\.|[^"\r\n])*"|'(?:\\.|[^'\r\n])*'|[A-Za-z]+\s+[A-Za-z0-9._-]+="(?:\\.|[^"\r\n])*"(?:\s*,\s*[A-Za-z0-9._-]+="(?:\\.|[^"\r\n])*")*|[^\r\n}"']+)`)
-	reSensitiveQuery        = regexp.MustCompile(`(?i)([?&](?:code|state)(?:=|%3d)|(?:^|[?&\s;"',])` + sensitiveKeyPattern + `(?:=|%3d))([^&\s"';]+)`)
+	reSensitiveQuery        = regexp.MustCompile(`(?i)([?&#](?:code|state)(?:=|%3d)|(?:^|[?&#\s;"',])` + sensitiveKeyPattern + `(?:=|%3d))([^&#\s"';]+)`)
 	reSensitiveJSON         = regexp.MustCompile(`(?i)("` + sensitiveKeyPattern + `"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")`)
 	reSensitivePyDict       = regexp.MustCompile(`(?i)('` + sensitiveKeyPattern + `'\s*:\s*')([^'\\]*(?:\\.[^'\\]*)*)(')`)
 	reSensitiveEscJSON      = regexp.MustCompile(`(?i)(\\"` + sensitiveKeyPattern + `\\"\s*:\s*\\")((?:\\\\.|[^\\"])*)(\\")`)
@@ -46,8 +46,31 @@ var (
 
 const (
 	maxRedactorLiterals = 512
+	maxRedactDepth      = 32
 	sensitiveKeyPAT     = "pat"
 )
+
+var (
+	normalizedSensitiveExact  map[string]struct{}
+	normalizedSensitiveSuffix []string
+)
+
+func init() {
+	normalizedSensitiveExact = make(map[string]struct{}, len(sensitiveMapKeys)+4)
+	normalizedSensitiveSuffix = make([]string, 0, len(sensitiveMapKeys))
+	for _, pat := range sensitiveMapKeys {
+		normPat := strings.ReplaceAll(pat, "-", "_")
+		if normPat == sensitiveKeyPAT {
+			normalizedSensitiveExact[sensitiveKeyPAT] = struct{}{}
+			normalizedSensitiveExact["github_pat"] = struct{}{}
+			normalizedSensitiveExact["api_pat"] = struct{}{}
+			normalizedSensitiveExact["git_pat"] = struct{}{}
+			continue
+		}
+		normalizedSensitiveExact[normPat] = struct{}{}
+		normalizedSensitiveSuffix = append(normalizedSensitiveSuffix, "_"+normPat)
+	}
+}
 
 var sensitiveMapKeys = []string{
 	"authorization",
@@ -377,15 +400,11 @@ func IsSensitiveKey(key string) bool {
 	if norm == "" {
 		return false
 	}
-	for _, pat := range sensitiveMapKeys {
-		normPat := strings.ReplaceAll(pat, "-", "_")
-		if normPat == sensitiveKeyPAT {
-			if norm == sensitiveKeyPAT || norm == "github_pat" || norm == "api_pat" || norm == "git_pat" {
-				return true
-			}
-			continue
-		}
-		if norm == normPat || strings.HasSuffix(norm, "_"+normPat) {
+	if _, ok := normalizedSensitiveExact[norm]; ok {
+		return true
+	}
+	for _, suffix := range normalizedSensitiveSuffix {
+		if strings.HasSuffix(norm, suffix) {
 			return true
 		}
 	}
@@ -394,6 +413,13 @@ func IsSensitiveKey(key string) bool {
 
 // RedactAny deep-copies and redacts strings, slices, and maps.
 func (r *Redactor) RedactAny(v any) any {
+	return r.redactAnyDepth(v, 0)
+}
+
+func (r *Redactor) redactAnyDepth(v any, depth int) any {
+	if depth >= maxRedactDepth {
+		return redactedMarker
+	}
 	switch val := v.(type) {
 	case nil:
 		return nil
@@ -485,7 +511,7 @@ func (r *Redactor) RedactAny(v any) any {
 			if IsSensitiveKey(k) {
 				out[k] = redactedMarker
 			} else {
-				out[k] = r.RedactAny(item)
+				out[k] = r.redactAnyDepth(item, depth+1)
 			}
 		}
 		return out
@@ -505,7 +531,7 @@ func (r *Redactor) RedactAny(v any) any {
 				if uErr := json.Unmarshal(raw, &generic); uErr == nil && generic != nil {
 					switch generic.(type) {
 					case map[string]any, []any, string:
-						return r.RedactAny(generic)
+						return r.redactAnyDepth(generic, depth+1)
 					}
 				}
 			}

@@ -52,6 +52,9 @@ func Create(ctx context.Context, spec Spec) (Handle, error) {
 	if strings.TrimSpace(spec.TargetDir) == "" {
 		return Handle{}, errors.New("worktree: target dir is required")
 	}
+	if strings.HasPrefix(strings.TrimSpace(spec.TargetDir), "-") {
+		return Handle{}, fmt.Errorf("worktree: invalid target dir %q", spec.TargetDir)
+	}
 	if spec.BaseRef != "" && !gitx.IsSafeRef(spec.BaseRef) {
 		return Handle{}, fmt.Errorf("worktree: invalid base ref %q", spec.BaseRef)
 	}
@@ -67,12 +70,12 @@ func Create(ctx context.Context, spec Spec) (Handle, error) {
 
 	args := []string{"worktree", "add"}
 	if spec.Detach {
-		args = append(args, "--detach", spec.TargetDir)
+		args = append(args, "--detach", "--", spec.TargetDir)
 		if spec.BaseRef != "" {
 			args = append(args, spec.BaseRef)
 		}
 	} else {
-		args = append(args, "-b", spec.Branch, spec.TargetDir)
+		args = append(args, "-b", spec.Branch, "--", spec.TargetDir)
 		if spec.BaseRef != "" {
 			args = append(args, spec.BaseRef)
 		}
@@ -146,6 +149,9 @@ func Remove(ctx context.Context, repoDir, worktreeDir string, force bool) error 
 	if strings.TrimSpace(repoDir) == "" || strings.TrimSpace(worktreeDir) == "" {
 		return errors.New("worktree: repo dir and worktree dir are required")
 	}
+	if strings.HasPrefix(strings.TrimSpace(worktreeDir), "-") {
+		return fmt.Errorf("worktree: invalid worktree dir %q", worktreeDir)
+	}
 	if !force {
 		report, err := InspectDirty(ctx, worktreeDir)
 		if err != nil {
@@ -159,7 +165,7 @@ func Remove(ctx context.Context, repoDir, worktreeDir string, force bool) error 
 	if force {
 		args = append(args, "--force")
 	}
-	args = append(args, worktreeDir)
+	args = append(args, "--", worktreeDir)
 	if _, err := gitx.Run(ctx, gitx.Options{Dir: repoDir}, args...); err != nil {
 		return fmt.Errorf("worktree: remove failed: %w", err)
 	}

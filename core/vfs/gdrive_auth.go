@@ -98,9 +98,9 @@ func (ts *OAuth2TokenSource) Token(ctx context.Context) (string, error) {
 
 	client := ts.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = newDefaultStreamingHTTPClient()
 	}
-	resp, err := client.Do(req) //nolint:gosec // tokenURL is configured OAuth2 endpoint
+	resp, err := client.Do(req) //nolint:gosec // tokenURL is validated via netguard streaming client
 	if err != nil {
 		return "", fmt.Errorf("oauth2 refresh call: %w", err)
 	}

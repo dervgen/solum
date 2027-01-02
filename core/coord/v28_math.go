@@ -418,6 +418,9 @@ func ColmapToCanonicalC2W(rIn Mat3, tIn Vec3, kind ExtrinsicsKind) Mat4 {
 	if !isFiniteMat3(rIn) || !isFiniteVec3(tIn) {
 		return mat4Identity()
 	}
+	if kind != "" && kind != ExtrinsicsWorldToCamera && kind != ExtrinsicsCameraToWorld {
+		return mat4Identity()
+	}
 	rC2W := rIn
 	camCenter := tIn
 	if kind != ExtrinsicsCameraToWorld {

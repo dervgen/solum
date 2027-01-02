@@ -2,12 +2,13 @@ package telemetry
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -109,42 +110,43 @@ func NewJSONLStore(opts JSONLStoreOptions) (*JSONLStore, error) {
 }
 
 func replayWALRoot(root *os.Root, baseName string, mem *MemoryStore) (int64, error) {
-	raw, err := root.ReadFile(baseName)
+	f, err := root.Open(baseName)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return 0, nil
 		}
-		return 0, fmt.Errorf("telemetry: read WAL %s: %w", baseName, err)
+		return 0, fmt.Errorf("telemetry: open WAL %s: %w", baseName, err)
 	}
-	if len(raw) == 0 {
-		return 0, nil
-	}
+	defer func() { _ = f.Close() }()
 
 	ctx := context.Background()
-	scanner := bufio.NewScanner(bytes.NewReader(raw))
-	scanner.Buffer(make([]byte, 0, 64*1024), defaultWALMaxLineBytes)
-
-	var lines []string
-	for scanner.Scan() {
-		lines = append(lines, scanner.Text())
-	}
-	if scanErr := scanner.Err(); scanErr != nil {
-		return 0, fmt.Errorf("telemetry: scan WAL %s: %w", baseName, scanErr)
-	}
-
-	endsWithNewline := raw[len(raw)-1] == '\n'
+	reader := bufio.NewReaderSize(f, 64*1024)
 	var validBytes int64
-	for idx, rawLine := range lines {
-		lineBytes := int64(len(rawLine))
-		if idx < len(lines)-1 || endsWithNewline {
-			lineBytes++
+	lineIdx := 0
+
+	for {
+		rawLine, readErr := reader.ReadBytes('\n')
+		if len(rawLine) == 0 && errors.Is(readErr, io.EOF) {
+			break
 		}
-		trimmed := strings.TrimSpace(rawLine)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return 0, fmt.Errorf("telemetry: read WAL %s: %w", baseName, readErr)
+		}
+		lineIdx++
+		if len(rawLine) > defaultWALMaxLineBytes {
+			return 0, fmt.Errorf("telemetry: WAL line %d exceeds max size %d", lineIdx, defaultWALMaxLineBytes)
+		}
+		lineBytes := int64(len(rawLine))
+		hasNewline := len(rawLine) > 0 && rawLine[len(rawLine)-1] == '\n'
+		trimmed := strings.TrimSpace(string(rawLine))
 		if trimmed == "" {
 			validBytes += lineBytes
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
 			continue
 		}
-		isLastUnterm := idx == len(lines)-1 && !endsWithNewline
+		isLastUnterm := errors.Is(readErr, io.EOF) && !hasNewline
 		if err := applyWALLine(ctx, mem, trimmed); err != nil {
 			if isLastUnterm {
 				tf, openErr := root.OpenFile(baseName, os.O_WRONLY, 0o600)
@@ -158,11 +160,14 @@ func replayWALRoot(root *os.Root, baseName string, mem *MemoryStore) (int64, err
 				}
 				return validBytes, nil
 			}
-			return 0, fmt.Errorf("telemetry: corrupt WAL line %d: %w", idx+1, err)
+			return 0, fmt.Errorf("telemetry: corrupt WAL line %d: %w", lineIdx, err)
 		}
 		validBytes += lineBytes
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
 	}
-	return int64(len(raw)), nil
+	return validBytes, nil
 }
 
 func applyWALLine(ctx context.Context, mem *MemoryStore, line string) error {
@@ -261,8 +266,14 @@ func (s *JSONLStore) writeRecordLocked(rec *walRecord) error {
 		return fmt.Errorf("telemetry: marshal WAL record: %w", err)
 	}
 	b = append(b, '\n')
+	prevSize := s.writtenBytes
 	n, err := s.file.Write(b)
 	if err != nil {
+		if n > 0 {
+			truncErr := s.file.Truncate(prevSize)
+			_, seekErr := s.file.Seek(0, io.SeekEnd)
+			return fmt.Errorf("telemetry: write WAL record: %w", errors.Join(err, truncErr, seekErr))
+		}
 		return fmt.Errorf("telemetry: write WAL record: %w", err)
 	}
 	if s.opts.SyncOnWrite {
@@ -375,22 +386,33 @@ func (s *JSONLStore) snapshotActiveRecords() []walRecord {
 			Op:  walOpUpsertRun,
 			Run: &metaCopy,
 		})
+		const compactBatchSize = 1000
 		var allPts []ScalarPoint
 		for _, pts := range rd.scalars {
 			allPts = append(allPts, pts...)
 		}
-		if len(allPts) > 0 {
+		for i := 0; i < len(allPts); i += compactBatchSize {
+			end := i + compactBatchSize
+			if end > len(allPts) {
+				end = len(allPts)
+			}
+			batch := make([]ScalarPoint, end-i)
+			copy(batch, allPts[i:end])
 			records = append(records, walRecord{
 				Op:        walOpScalars,
 				TenantID:  metaCopy.TenantID,
 				ProjectID: metaCopy.ProjectID,
 				RunID:     metaCopy.ID,
-				Scalars:   allPts,
+				Scalars:   batch,
 			})
 		}
-		if len(rd.spans) > 0 {
-			spansCopy := make([]SpanRecord, len(rd.spans))
-			copy(spansCopy, rd.spans)
+		for i := 0; i < len(rd.spans); i += compactBatchSize {
+			end := i + compactBatchSize
+			if end > len(rd.spans) {
+				end = len(rd.spans)
+			}
+			spansCopy := make([]SpanRecord, end-i)
+			copy(spansCopy, rd.spans[i:end])
 			records = append(records, walRecord{
 				Op:        walOpSpans,
 				TenantID:  metaCopy.TenantID,
@@ -399,9 +421,13 @@ func (s *JSONLStore) snapshotActiveRecords() []walRecord {
 				Spans:     spansCopy,
 			})
 		}
-		if len(rd.logs) > 0 {
-			logsCopy := make([]LogRecord, len(rd.logs))
-			copy(logsCopy, rd.logs)
+		for i := 0; i < len(rd.logs); i += compactBatchSize {
+			end := i + compactBatchSize
+			if end > len(rd.logs) {
+				end = len(rd.logs)
+			}
+			logsCopy := make([]LogRecord, end-i)
+			copy(logsCopy, rd.logs[i:end])
 			records = append(records, walRecord{
 				Op:        walOpLogs,
 				TenantID:  metaCopy.TenantID,
@@ -410,9 +436,13 @@ func (s *JSONLStore) snapshotActiveRecords() []walRecord {
 				Logs:      logsCopy,
 			})
 		}
-		if len(rd.artifacts) > 0 {
-			artsCopy := make([]ArtifactRecord, len(rd.artifacts))
-			copy(artsCopy, rd.artifacts)
+		for i := 0; i < len(rd.artifacts); i += compactBatchSize {
+			end := i + compactBatchSize
+			if end > len(rd.artifacts) {
+				end = len(rd.artifacts)
+			}
+			artsCopy := make([]ArtifactRecord, end-i)
+			copy(artsCopy, rd.artifacts[i:end])
 			records = append(records, walRecord{
 				Op:        walOpArtifacts,
 				TenantID:  metaCopy.TenantID,
@@ -524,6 +554,16 @@ func (s *JSONLStore) AppendScalars(ctx context.Context, tenantID, projectID, run
 	if len(points) == 0 {
 		return nil
 	}
+	filtered := make([]ScalarPoint, 0, len(points))
+	for _, pt := range points {
+		if math.IsNaN(pt.Value) || math.IsInf(pt.Value, 0) {
+			continue
+		}
+		filtered = append(filtered, pt)
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
 	resolvedRunID := firstNonEmpty(runID, DefaultRunID)
 	s.walMu.Lock()
 	defer s.walMu.Unlock()
@@ -532,11 +572,11 @@ func (s *JSONLStore) AppendScalars(ctx context.Context, tenantID, projectID, run
 		TenantID:  tenantID,
 		ProjectID: projectID,
 		RunID:     resolvedRunID,
-		Scalars:   points,
+		Scalars:   filtered,
 	}); err != nil {
 		return err
 	}
-	if err := s.mem.AppendScalars(ctx, tenantID, projectID, resolvedRunID, points); err != nil {
+	if err := s.mem.AppendScalars(ctx, tenantID, projectID, resolvedRunID, filtered); err != nil {
 		return err
 	}
 	return s.maybeCompactLocked()

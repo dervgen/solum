@@ -12,9 +12,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/dervgen/solum/core/atomicfile"
+	"github.com/dervgen/solum/core/netguard"
 )
 
 const (
@@ -105,9 +107,14 @@ func NewOAuthClient(cfg OAuthConfig) (*OAuthClient, error) {
 	if issuer == "" || clientID == "" {
 		return nil, fmt.Errorf("issuer and client_id required: %w", ErrOAuthInvalidConfig)
 	}
+	validatedIssuer, err := ValidateServerURL(issuer)
+	if err != nil {
+		return nil, fmt.Errorf("invalid issuer url: %w: %w", err, ErrOAuthInvalidConfig)
+	}
+	issuer = validatedIssuer
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: defaultDeviceTimeout}
+		client = netguard.NewSafeHTTPClient(defaultDeviceTimeout, netguard.Policy{AllowLoopback: true})
 	}
 	scopes := make([]string, len(cfg.Scopes))
 	copy(scopes, cfg.Scopes)
@@ -168,8 +175,18 @@ func (c *OAuthClient) Poll(ctx context.Context, auth *DeviceAuthorization) (*Tok
 	if interval <= 0 {
 		interval = time.Duration(defaultPollIntervalSec) * time.Second
 	}
+	if interval > MaxPollInterval {
+		interval = MaxPollInterval
+	}
+	var deadline time.Time
+	if auth.ExpiresIn > 0 {
+		deadline = time.Now().Add(time.Duration(auth.ExpiresIn) * time.Second)
+	}
 
 	for {
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			return nil, ErrOAuthExpiredToken
+		}
 		tok, retry, slowDown, err := c.pollOnce(ctx, auth.DeviceCode)
 		if err != nil {
 			return nil, err
@@ -179,9 +196,15 @@ func (c *OAuthClient) Poll(ctx context.Context, auth *DeviceAuthorization) (*Tok
 		}
 		if slowDown {
 			interval += 5 * time.Second
+			if interval > MaxPollInterval {
+				interval = MaxPollInterval
+			}
 		}
 		if !retry {
 			return nil, fmt.Errorf("deviceauth unexpected poll termination")
+		}
+		if !deadline.IsZero() && time.Now().Add(interval).After(deadline) {
+			return nil, ErrOAuthExpiredToken
 		}
 
 		timer := time.NewTimer(interval)
@@ -329,44 +352,18 @@ func (c *OAuthClient) Login(ctx context.Context, onPrompt func(*DeviceAuthorizat
 	return tok, nil
 }
 
-// SaveToken atomically persists tok to path with 0600 permissions.
+// SaveToken atomically persists tok to path with 0600 permissions and fsync durability.
 func SaveToken(path string, tok *Token) error {
 	if tok == nil || strings.TrimSpace(path) == "" {
 		return fmt.Errorf("invalid token save args: %w", ErrOAuthInvalidConfig)
-	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create token dir: %w", err)
 	}
 	data, err := json.MarshalIndent(tok, "", "  ") //nolint:gosec // G117: persists caller's own OAuth device token cache with 0600 permissions
 	if err != nil {
 		return fmt.Errorf("marshal token: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, ".deviceauth-*")
-	if err != nil {
-		return fmt.Errorf("create temp token file: %w", err)
+	if err := atomicfile.WriteFile0600(path, data); err != nil {
+		return fmt.Errorf("save token file: %w", err)
 	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp token: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp token: %w", err)
-	}
-	if err := os.Chmod(tmpName, 0o600); err != nil {
-		return fmt.Errorf("chmod temp token: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil { //nolint:gosec // temp file created in dir of target path
-		return fmt.Errorf("rename token file: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 

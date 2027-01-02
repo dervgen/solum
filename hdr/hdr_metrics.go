@@ -38,6 +38,9 @@ func ComputeDeltaEITP(ref, test []float32, width, height, stride int, whiteNits 
 	if width <= 0 || height <= 0 {
 		return DeltaEITPResult{}, fmt.Errorf("hdr: invalid DeltaE_ITP dimensions %dx%d", width, height)
 	}
+	if uint64(width)*uint64(height) > MaxImagePixels {
+		return DeltaEITPResult{}, fmt.Errorf("hdr: DeltaE_ITP dimensions %dx%d exceed max pixels %d", width, height, MaxImagePixels)
+	}
 	if stride != 3 && stride != 4 {
 		return DeltaEITPResult{}, fmt.Errorf("hdr: unsupported pixel stride %d (expected 3 or 4)", stride)
 	}
@@ -104,6 +107,9 @@ func ComputeHDRFLIP(ref, test []float32, width, height, stride int, ppd float32,
 	if width <= 0 || height <= 0 {
 		return MultiExposureFlipResult{}, fmt.Errorf("hdr: invalid HDR-FLIP dimensions %dx%d", width, height)
 	}
+	if uint64(width)*uint64(height) > MaxImagePixels {
+		return MultiExposureFlipResult{}, fmt.Errorf("hdr: HDR-FLIP dimensions %dx%d exceed max pixels %d", width, height, MaxImagePixels)
+	}
 	if stride != 3 && stride != 4 {
 		return MultiExposureFlipResult{}, fmt.Errorf("hdr: unsupported pixel stride %d (expected 3 or 4)", stride)
 	}
@@ -162,8 +168,18 @@ func ComputeHDRFLIP(ref, test []float32, width, height, stride int, ppd float32,
 		scale := math.Exp2(ev)
 		for i := 0; i < numPixels; i++ {
 			off := i * stride
-			rr, rg, rb := mapTonemapRGB(float64(ref[off])*scale, float64(ref[off+1])*scale, float64(ref[off+2])*scale, normalized)
-			tr, tg, tb := mapTonemapRGB(float64(test[off])*scale, float64(test[off+1])*scale, float64(test[off+2])*scale, normalized)
+			rr, rg, rb := mapTonemapRGB(
+				sanitizeRenderFloat(float64(ref[off]))*scale,
+				sanitizeRenderFloat(float64(ref[off+1]))*scale,
+				sanitizeRenderFloat(float64(ref[off+2]))*scale,
+				normalized,
+			)
+			tr, tg, tb := mapTonemapRGB(
+				sanitizeRenderFloat(float64(test[off]))*scale,
+				sanitizeRenderFloat(float64(test[off+1]))*scale,
+				sanitizeRenderFloat(float64(test[off+2]))*scale,
+				normalized,
+			)
 			fOff := i * 3
 			refSRGB[fOff] = float32(linearToSRGB(rr))
 			refSRGB[fOff+1] = float32(linearToSRGB(rg))
@@ -232,7 +248,13 @@ func mapTonemapRGB(r, g, b float64, mode TonemapMode) (float64, float64, float64
 	case TonemapPBRNeutral:
 		return toneKhronosPBRNeutral(cr, cg, cb)
 	case TonemapReinhard:
-		return clampUnit(cr / (1.0 + cr)), clampUnit(cg / (1.0 + cg)), clampUnit(cb / (1.0 + cb))
+		reinhard := func(v float64) float64 {
+			if math.IsInf(v, 1) {
+				return 1.0
+			}
+			return clampUnit(v / (1.0 + v))
+		}
+		return reinhard(cr), reinhard(cg), reinhard(cb)
 	case TonemapLinear:
 		return clampUnit(cr), clampUnit(cg), clampUnit(cb)
 	default:

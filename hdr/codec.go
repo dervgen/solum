@@ -209,8 +209,13 @@ func DecodeEXRWithLimit(r io.Reader, maxBytes int64) (*DecodedFrame, error) {
 
 	heightInt := int(hdr.height)
 	numBlocks := (heightInt + linesPerBlock - 1) / linesPerBlock
-	offsetTableBytes := numBlocks * 8
-	if pos+offsetTableBytes > len(data) {
+	if numBlocks <= 0 || pos < 0 {
+		return nil, errors.New("hdr: invalid OpenEXR line offset table geometry")
+	}
+	offsetTableBytes := uint64(numBlocks) * 8 // #nosec G115 -- numBlocks > 0 checked above
+	dataLen := uint64(len(data))
+	pos64 := uint64(pos) // #nosec G115 -- pos >= 0 checked above
+	if pos64 > dataLen || offsetTableBytes > dataLen-pos64 {
 		return nil, errors.New("hdr: truncated OpenEXR line offset table")
 	}
 	offsets := make([]uint64, numBlocks)
@@ -230,6 +235,66 @@ func DecodeEXRWithLimit(r io.Reader, maxBytes int64) (*DecodedFrame, error) {
 		return nil, errors.New("hdr: OpenEXR header contains no channels")
 	}
 
+	// Pre-validate all block offsets, packed sizes, non-overlapping spans, and cumulative
+	// decompressed bytes BEFORE allocating the output RGBA buffer to prevent OOM and
+	// duplicate-offset decompression amplification bombs.
+	type exrBlockSpec struct {
+		off64        uint64
+		packedSize   uint64
+		startLine    int
+		blockLines   int
+		rawBlockSize int
+	}
+	blockSpecs := make([]exrBlockSpec, numBlocks)
+	seenOffsets := make(map[uint64]struct{}, numBlocks)
+	seenStartLines := make(map[int]struct{}, numBlocks)
+	maxTotalDecompressed := uint64(DefaultMaxFrameBytes) * 2
+	var totalDecompressed uint64
+	for blockIdx, off64 := range offsets {
+		if _, dup := seenOffsets[off64]; dup {
+			return nil, fmt.Errorf("hdr: OpenEXR duplicate block offset %d at block %d", off64, blockIdx)
+		}
+		seenOffsets[off64] = struct{}{}
+		if off64 > dataLen || dataLen-off64 < 8 {
+			return nil, fmt.Errorf("hdr: OpenEXR block %d offset %d out of bounds", blockIdx, off64)
+		}
+		yCoord := decodeLEInt32(data[off64 : off64+4])
+		packedSize32 := decodeLEInt32(data[off64+4 : off64+8])
+		if packedSize32 < 0 || uint64(packedSize32) > dataLen-(off64+8) {
+			return nil, fmt.Errorf("hdr: OpenEXR block %d invalid packed size %d", blockIdx, packedSize32)
+		}
+		startLine := int(yCoord) - int(hdr.yMin)
+		if startLine < 0 || startLine >= heightInt {
+			return nil, fmt.Errorf("hdr: OpenEXR block %d y=%d outside dataWindow", blockIdx, yCoord)
+		}
+		if _, dupLine := seenStartLines[startLine]; dupLine {
+			return nil, fmt.Errorf("hdr: OpenEXR duplicate block start line %d at block %d", startLine, blockIdx)
+		}
+		seenStartLines[startLine] = struct{}{}
+		blockLines := linesPerBlock
+		if startLine+blockLines > heightInt {
+			blockLines = heightInt - startLine
+		}
+		if blockLines <= 0 || bytesPerPixelLine <= 0 {
+			return nil, fmt.Errorf("hdr: OpenEXR block %d invalid dimensions", blockIdx)
+		}
+		rawBlockSize64 := uint64(blockLines) * uint64(hdr.width) * uint64(bytesPerPixelLine)
+		if rawBlockSize64 > uint64(DefaultMaxFrameBytes) {
+			return nil, fmt.Errorf("hdr: OpenEXR block %d uncompressed size %d exceeds limit", blockIdx, rawBlockSize64)
+		}
+		totalDecompressed += rawBlockSize64
+		if totalDecompressed > maxTotalDecompressed {
+			return nil, fmt.Errorf("hdr: OpenEXR cumulative uncompressed size %d exceeds limit %d", totalDecompressed, maxTotalDecompressed)
+		}
+		blockSpecs[blockIdx] = exrBlockSpec{
+			off64:        off64,
+			packedSize:   uint64(packedSize32),
+			startLine:    startLine,
+			blockLines:   blockLines,
+			rawBlockSize: int(rawBlockSize64),
+		}
+	}
+
 	pixelCount := uint64(hdr.width) * uint64(hdr.height)
 	rgba := make([]float32, pixelCount*4)
 	for px := uint64(0); px < pixelCount; px++ {
@@ -244,50 +309,24 @@ func DecodeEXRWithLimit(r io.Reader, maxBytes int64) (*DecodedFrame, error) {
 		}
 	}
 
-	dataLen := uint64(len(data))
-	for blockIdx, off64 := range offsets {
-		if off64 > dataLen || dataLen-off64 < 8 {
-			return nil, fmt.Errorf("hdr: OpenEXR block %d offset %d out of bounds", blockIdx, off64)
-		}
-		yCoord := decodeLEInt32(data[off64 : off64+4])
-		packedSize32 := decodeLEInt32(data[off64+4 : off64+8])
-		if packedSize32 < 0 || uint64(packedSize32) > dataLen-(off64+8) {
-			return nil, fmt.Errorf("hdr: OpenEXR block %d invalid packed size %d", blockIdx, packedSize32)
-		}
-		packedSize := int(packedSize32)
-		startLine := int(yCoord) - int(hdr.yMin)
-		if startLine < 0 || startLine >= heightInt {
-			return nil, fmt.Errorf("hdr: OpenEXR block %d y=%d outside dataWindow", blockIdx, yCoord)
-		}
-		blockLines := linesPerBlock
-		if startLine+blockLines > heightInt {
-			blockLines = heightInt - startLine
-		}
-		if blockLines <= 0 || bytesPerPixelLine <= 0 {
-			return nil, fmt.Errorf("hdr: OpenEXR block %d invalid dimensions", blockIdx)
-		}
-		rawBlockSize64 := uint64(blockLines) * uint64(hdr.width) * uint64(bytesPerPixelLine)
-		if rawBlockSize64 > uint64(DefaultMaxFrameBytes) {
-			return nil, fmt.Errorf("hdr: OpenEXR block %d uncompressed size %d exceeds limit", blockIdx, rawBlockSize64)
-		}
-		rawBlockSize := int(rawBlockSize64)
-		packedEnd := off64 + 8 + uint64(packedSize32)
-		packed := data[off64+8 : packedEnd]
+	for _, spec := range blockSpecs {
+		packedEnd := spec.off64 + 8 + spec.packedSize
+		packed := data[spec.off64+8 : packedEnd]
 
 		var rawBlock []byte
-		if hdr.compression == exrCompNone || packedSize == rawBlockSize {
-			if len(packed) != rawBlockSize {
-				return nil, fmt.Errorf("hdr: OpenEXR uncompressed block size %d != %d", len(packed), rawBlockSize)
+		if hdr.compression == exrCompNone || spec.packedSize == uint64(spec.rawBlockSize) { // #nosec G115 -- rawBlockSize > 0 validated above
+			if len(packed) != spec.rawBlockSize {
+				return nil, fmt.Errorf("hdr: OpenEXR uncompressed block size %d != %d", len(packed), spec.rawBlockSize)
 			}
 			rawBlock = packed
 		} else {
-			rawBlock, err = decompressEXRZipBlock(packed, rawBlockSize)
+			rawBlock, err = decompressEXRZipBlock(packed, spec.rawBlockSize)
 			if err != nil {
 				return nil, err
 			}
 		}
 
-		unpackEXRScanlineBlock(rgba, rawBlock, hdr, startLine, blockLines)
+		unpackEXRScanlineBlock(rgba, rawBlock, hdr, spec.startLine, spec.blockLines)
 	}
 
 	chCount := MaxImageChannels

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/dervgen/solum/core/atomicfile"
+	"github.com/dervgen/solum/core/netguard"
 )
 
 const (
@@ -392,7 +393,11 @@ func Fetch(ctx context.Context, m *Manifest, opts FetchOptions) (*FetchResult, e
 
 	client := opts.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Minute}
+		client = netguard.NewSafeHTTPClient(5*time.Minute, netguard.Policy{
+			MaxRedirects:                    5,
+			BlockExternalToInternalRedirect: true,
+			StripAuthOnCrossHostRedirect:    true,
+		})
 	}
 	maxArchive := opts.MaxArchiveBytes
 	if maxArchive <= 0 {
@@ -401,6 +406,11 @@ func Fetch(ctx context.Context, m *Manifest, opts FetchOptions) (*FetchResult, e
 	maxExtracted := opts.MaxExtractedBytes
 	if maxExtracted <= 0 {
 		maxExtracted = DefaultMaxExtractedFileBytes
+	}
+
+	archiveRel, archErr := cleanSafeRelPath(pkg.Archive)
+	if archErr != nil || strings.ContainsAny(archiveRel, "@?#") {
+		return nil, fmt.Errorf("%w: unsafe archive path %q", ErrUnsafeArchivePath, pkg.Archive)
 	}
 
 	tmpDir, err := os.MkdirTemp("", "solum-lasset-*")
@@ -418,14 +428,14 @@ func Fetch(ctx context.Context, m *Manifest, opts FetchOptions) (*FetchResult, e
 		mirrorErrs []string
 	)
 	for _, base := range mirrors {
-		downloadURL := base + "/" + strings.TrimLeft(pkg.Archive, "/")
+		downloadURL := base + "/" + strings.TrimLeft(archiveRel, "/")
 		gotSHA, n, dlErr := downloadAndHash(ctx, client, downloadURL, archivePath, maxArchive)
 		if dlErr != nil {
-			mirrorErrs = append(mirrorErrs, fmt.Sprintf("%s: %v", base, dlErr))
+			mirrorErrs = append(mirrorErrs, fmt.Sprintf("%s: %v", netguard.RedactURL(base), dlErr))
 			continue
 		}
 		if gotSHA != expectedSHA {
-			return nil, fmt.Errorf("%w: %s from %s: got %s, want %s", ErrChecksumMismatch, opts.PackageName, base, gotSHA, expectedSHA)
+			return nil, fmt.Errorf("%w: %s from %s: got %s, want %s", ErrChecksumMismatch, opts.PackageName, netguard.RedactURL(base), gotSHA, expectedSHA)
 		}
 		mirrorUsed = base
 		bytesRead = n
@@ -702,6 +712,21 @@ func extractTarGzSafely(archivePath, installAbs string, maxFileBytes int64) (ext
 		return 0, fmt.Errorf("lasset: mkdir %s: %w", installAbs, err)
 	}
 	cleanRoot := filepath.Clean(installAbs)
+	installRoot, err := os.OpenRoot(cleanRoot)
+	if err != nil {
+		return 0, fmt.Errorf("lasset: open install root %s: %w", cleanRoot, err)
+	}
+	defer func() {
+		if cerr := installRoot.Close(); cerr != nil && retErr == nil {
+			retErr = cerr
+		}
+	}()
+
+	maxTotalBytes := maxFileBytes * 4
+	if maxTotalBytes < DefaultMaxArchiveBytes {
+		maxTotalBytes = DefaultMaxArchiveBytes
+	}
+	var totalExtracted int64
 
 	tr := tar.NewReader(gr)
 	for {
@@ -727,10 +752,10 @@ func extractTarGzSafely(archivePath, installAbs string, maxFileBytes int64) (ext
 		}
 
 		base := path.Base(rel)
-		if _, protected := ProtectedFilenames[base]; protected {
+		if isProtectedFilename(base) {
 			return 0, fmt.Errorf("%w: entry %q targets protected file %q", ErrProtectedFile, hdr.Name, base)
 		}
-		if strings.HasPrefix(base, "._") || base == ".DS_Store" {
+		if strings.HasPrefix(base, "._") || strings.EqualFold(base, ".DS_Store") {
 			continue
 		}
 
@@ -741,21 +766,32 @@ func extractTarGzSafely(archivePath, installAbs string, maxFileBytes int64) (ext
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o750); err != nil {
+			if err := mkdirAllInRoot(installRoot, rel); err != nil {
 				return 0, err
 			}
 		case tar.TypeReg:
 			if hdr.Size > maxFileBytes {
 				return 0, fmt.Errorf("lasset: entry %q size %d exceeds max %d", hdr.Name, hdr.Size, maxFileBytes)
 			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
-				return 0, err
+			if parent := path.Dir(rel); parent != "." && parent != "" {
+				if err := mkdirAllInRoot(installRoot, parent); err != nil {
+					return 0, err
+				}
 			}
-			out, err := os.OpenFile(filepath.Clean(target), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) //nolint:gosec // G304: target validated via cleanSafeRelPath + isWithinRoot
+			out, err := installRoot.OpenFile(rel, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 			if err != nil {
 				return 0, err
 			}
-			n, copyErr := io.Copy(out, io.LimitReader(tr, maxFileBytes+1))
+			remaining := maxTotalBytes - totalExtracted
+			perFileCap := maxFileBytes
+			if remaining < perFileCap {
+				perFileCap = remaining
+			}
+			if perFileCap < 0 {
+				_ = out.Close()
+				return 0, fmt.Errorf("lasset: archive extracted total exceeds max %d bytes", maxTotalBytes)
+			}
+			n, copyErr := io.Copy(out, io.LimitReader(tr, perFileCap+1))
 			closeErr := out.Close()
 			if copyErr != nil {
 				return 0, copyErr
@@ -764,13 +800,53 @@ func extractTarGzSafely(archivePath, installAbs string, maxFileBytes int64) (ext
 				return 0, closeErr
 			}
 			if n > maxFileBytes {
-				_ = os.Remove(target)
+				if remErr := installRoot.Remove(rel); remErr != nil {
+					return 0, fmt.Errorf("lasset: extracted %q exceeded max %d bytes (cleanup: %w)", hdr.Name, maxFileBytes, remErr)
+				}
 				return 0, fmt.Errorf("lasset: extracted %q exceeded max %d bytes", hdr.Name, maxFileBytes)
+			}
+			totalExtracted += n
+			if totalExtracted > maxTotalBytes {
+				if remErr := installRoot.Remove(rel); remErr != nil {
+					return 0, fmt.Errorf("lasset: archive extracted total exceeded max %d bytes (cleanup: %w)", maxTotalBytes, remErr)
+				}
+				return 0, fmt.Errorf("lasset: archive extracted total exceeded max %d bytes", maxTotalBytes)
 			}
 			extracted++
 		}
 	}
 	return extracted, nil
+}
+
+func isProtectedFilename(base string) bool {
+	if _, ok := ProtectedFilenames[base]; ok {
+		return true
+	}
+	for name := range ProtectedFilenames {
+		if strings.EqualFold(name, base) {
+			return true
+		}
+	}
+	return false
+}
+
+func mkdirAllInRoot(root *os.Root, relSlash string) error {
+	parts := strings.Split(relSlash, "/")
+	cur := ""
+	for _, p := range parts {
+		if p == "" || p == "." {
+			continue
+		}
+		if cur == "" {
+			cur = p
+		} else {
+			cur = cur + "/" + p
+		}
+		if err := root.Mkdir(cur, 0o750); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 func cleanSafeRelPath(raw string) (string, error) {
