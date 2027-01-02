@@ -51,5 +51,5 @@ just lint
 just test
 just test-workspace
 # 在 all-overview 联合校验 CRP 边界：
-python3 scripts/audit_solum_boundaries.py --workspace-root .. --strict
+python3 ../all-overview/scripts/audit_solum_boundaries.py --workspace-root .. --strict
 ```
