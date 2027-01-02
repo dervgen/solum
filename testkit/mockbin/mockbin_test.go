@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -44,15 +45,20 @@ func TestHelperProcess(_ *testing.T) {
 	})
 }
 
-func TestWriteJSONSpecRoundTrip(t *testing.T) {
+func TestWriteJSONSpecRoundTripWithSpaces(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	outFile := filepath.Join(dir, "result.txt")
+	launcherDir := t.TempDir()
+	spacedDir := filepath.Join(launcherDir, "dir with spaces")
+	if err := os.MkdirAll(spacedDir, 0o750); err != nil {
+		t.Fatalf("mkdir spaced dir: %v", err)
+	}
+	specPath := filepath.Join(spacedDir, "fake_cli.mockspec.json")
+	if err := os.WriteFile(specPath, []byte(`{"message":"ok-payload","exit_code":0}`), 0o600); err != nil {
+		t.Fatalf("write spaced spec: %v", err)
+	}
+	outFile := filepath.Join(spacedDir, "result file.txt")
 
-	bin := mockbin.WriteJSONSpec(t, dir, "fake_cli", echoSpec{
-		Message:  "ok-payload",
-		ExitCode: 0,
-	})
+	bin := mockbin.WriteLauncher(t, launcherDir, "fake_cli", mockbin.DefaultEnvKey, specPath)
 
 	//nolint:gosec // G204: executing launcher created in t.TempDir
 	cmd := exec.CommandContext(context.Background(), bin, "--mode=fast", "--output", outFile, "--json")
@@ -100,6 +106,59 @@ func TestWriteJSONSpecNonZeroExit(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "boom|--strict") {
 		t.Fatalf("unexpected stderr: %q", stderr.String())
+	}
+}
+
+func TestWriteLauncherDeduplicatesWindowsCmdSuffix(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	bin := mockbin.WriteJSONSpec(t, dir, "tool.cmd", echoSpec{Message: "ok"})
+	if runtime.GOOS == "windows" && strings.HasSuffix(strings.ToLower(bin), ".cmd.cmd") {
+		t.Fatalf("expected single .cmd suffix, got %q", bin)
+	}
+}
+
+func TestValidateLauncherArgsFailClosed(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		binName  string
+		envKey   string
+		specPath string
+		wantErr  bool
+	}{
+		{name: "valid", binName: "fake_cli", envKey: "MY_SPEC_1", specPath: "/tmp/a.json", wantErr: false},
+		{name: "empty_name", binName: "   ", envKey: "MY_SPEC", specPath: "/tmp/a.json", wantErr: true},
+		{name: "path_traversal", binName: "../escape", envKey: "MY_SPEC", specPath: "/tmp/a.json", wantErr: true},
+		{name: "slash_in_name", binName: "sub/cli", envKey: "MY_SPEC", specPath: "/tmp/a.json", wantErr: true},
+		{name: "bad_env_key_digit_start", binName: "cli", envKey: "1BAD", specPath: "/tmp/a.json", wantErr: true},
+		{name: "bad_env_key_injection", binName: "cli", envKey: "FOO&calc", specPath: "/tmp/a.json", wantErr: true},
+		{name: "newline_in_spec_path", binName: "cli", envKey: "MY_SPEC", specPath: "/tmp/a\nexit 0", wantErr: true},
+		{name: "quote_in_spec_path", binName: "cli", envKey: "MY_SPEC", specPath: `/tmp/a"b.json`, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := mockbin.ValidateLauncherArgs(tc.binName, tc.envKey, tc.specPath)
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected validation error for %+v", tc)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected validation error for %+v: %v", tc, err)
+			}
+		})
+	}
+}
+
+func TestMaybeRunNoOpWhenEnvUnset(t *testing.T) {
+	t.Parallel()
+	called := false
+	mockbin.MaybeRunWithEnv("DERVGEN_MOCKBIN_UNSET_TEST_KEY", func(_ echoSpec, _ []string) int {
+		called = true
+		return 1
+	})
+	if called {
+		t.Fatal("handler must not execute when env key is unset")
 	}
 }
 

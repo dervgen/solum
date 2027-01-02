@@ -5,6 +5,7 @@ package mockbin
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,44 @@ const DefaultEnvKey = "DERVGEN_MOCKBIN_SPEC"
 
 const defaultHelperPattern = "^TestHelperProcess$"
 
+// ValidateLauncherArgs checks that launcher name, environment variable key, and
+// specPath are safe for shell/.cmd launcher generation without path traversal or
+// command injection.
+func ValidateLauncherArgs(name, envKey, specPath string) error {
+	trimmedName := strings.TrimSpace(name)
+	if trimmedName == "" {
+		return errors.New("mockbin: launcher name must not be empty")
+	}
+	if strings.ContainsAny(trimmedName, `/\`) || strings.Contains(trimmedName, "..") || strings.ContainsAny(trimmedName, "\r\n\"'") {
+		return fmt.Errorf("mockbin: launcher name %q contains forbidden path or quote characters", name)
+	}
+	if !isValidEnvKey(envKey) {
+		return fmt.Errorf("mockbin: invalid environment key %q (must match [A-Za-z_][A-Za-z0-9_]*)", envKey)
+	}
+	if strings.ContainsAny(specPath, "\r\n\"") {
+		return fmt.Errorf("mockbin: spec path %q contains forbidden newline or quote characters", specPath)
+	}
+	return nil
+}
+
+func isValidEnvKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	for i := range len(key) {
+		ch := key[i]
+		isLetter := (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_'
+		isDigit := ch >= '0' && ch <= '9'
+		if i == 0 && !isLetter {
+			return false
+		}
+		if !isLetter && !isDigit {
+			return false
+		}
+	}
+	return true
+}
+
 // WriteLauncher emits a thin cross-platform executable launcher (a 2-line .cmd
 // wrapper on Windows, a 2-line POSIX sh exec wrapper on Unix) in dir that
 // re-executes the current Go test binary with -test.run=^TestHelperProcess$
@@ -26,13 +65,17 @@ const defaultHelperPattern = "^TestHelperProcess$"
 //
 // All mock behavior stays in pure Go inside the caller's TestHelperProcess, so
 // tests run identically on Windows, macOS, and Linux without shell logic.
+// Note: on Windows, cmd.exe strips outer quotes when launching a .cmd file whose
+// own directory contains spaces alongside quoted arguments; pass a space-free
+// launcher dir (e.g. t.TempDir()) while specPath and CLI arguments may freely
+// contain spaces.
 func WriteLauncher(t *testing.T, dir, name, envKey, specPath string) string {
 	t.Helper()
-	if strings.TrimSpace(name) == "" {
-		t.Fatal("mockbin: launcher name must not be empty")
-	}
 	if strings.TrimSpace(envKey) == "" {
 		envKey = DefaultEnvKey
+	}
+	if err := ValidateLauncherArgs(name, envKey, specPath); err != nil {
+		t.Fatal(err)
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -43,7 +86,11 @@ func WriteLauncher(t *testing.T, dir, name, envKey, specPath string) string {
 	}
 
 	if runtime.GOOS == "windows" {
-		binPath := filepath.Join(dir, name+".cmd")
+		winName := name
+		if !strings.HasSuffix(strings.ToLower(winName), ".cmd") {
+			winName += ".cmd"
+		}
+		binPath := filepath.Join(dir, winName)
 		body := "@echo off\r\n" +
 			"set \"" + envKey + "=" + specPath + "\"\r\n" +
 			"\"" + exe + "\" \"-test.run=" + defaultHelperPattern + "\" -- %*\r\n"
@@ -79,6 +126,13 @@ func WriteJSONSpec[T any](t *testing.T, dir, name string, spec T) string {
 // emits a cross-platform launcher wired to envKey.
 func WriteJSONSpecWithEnv[T any](t *testing.T, dir, name, envKey string, spec T) string {
 	t.Helper()
+	if strings.TrimSpace(envKey) == "" {
+		envKey = DefaultEnvKey
+	}
+	specPath := filepath.Join(dir, name+".mockspec.json")
+	if err := ValidateLauncherArgs(name, envKey, specPath); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		t.Fatalf("mockbin: mkdir %s: %v", dir, err)
 	}
@@ -86,7 +140,6 @@ func WriteJSONSpecWithEnv[T any](t *testing.T, dir, name, envKey string, spec T)
 	if err != nil {
 		t.Fatalf("mockbin: marshal spec: %v", err)
 	}
-	specPath := filepath.Join(dir, name+".mockspec.json")
 	if err := os.WriteFile(specPath, raw, 0o600); err != nil {
 		t.Fatalf("mockbin: write spec %s: %v", specPath, err)
 	}
