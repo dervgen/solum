@@ -1,7 +1,7 @@
 ---
 type: Architecture
 title: "solum 顶层架构设计：Go 多模块基础设施底座、核心概念、核心模块与全局约定"
-description: "DervGen Layer 1 零业务耦合 Go 1.27.4 多模块基础设施底座 solum 的顶层设计、16 个 CRP 子模块拓扑、安全/遥测/坐标/HDR 契约及全局工程约定。"
+description: "DervGen Layer 1 零业务耦合 Go 1.27.5 多模块基础设施底座 solum 的顶层设计、16 个 CRP 子模块拓扑、安全/遥测/坐标/HDR 契约及全局工程约定。"
 tags: [architecture, solum, golang, crp, netguard, redact, telemetry, hdr]
 status: active
 last_revised: 2027-01-02
@@ -11,7 +11,7 @@ related_repos: [solum, all-overview, passport, foundary, castra, asset-vault, re
 
 # `solum` 顶层架构设计 (`ARCHITECTURE.md`)
 
-> **仓库层级**：Layer 1（全生态 Go `1.27.4` 公共基础设施多模块底座 · Apache-2.0 开源纯净）  
+> **仓库层级**：Layer 1（全生态 Go `1.27.5` 公共基础设施多模块底座 · Apache-2.0 开源纯净）  
 > **全局工具链 SSOT**：[`toolchains-and-environments-overview.md`](https://github.com/dervgen/all-overview/blob/main/architecture/toolchains-and-environments-overview.md)  
 > **工程手册与审查**：[`docs/core-handbook.md`](docs/core-handbook.md) · [`.agents/skills/solum-review/SKILL.md`](.agents/skills/solum-review/SKILL.md)
 
@@ -19,7 +19,7 @@ related_repos: [solum, all-overview, passport, foundary, castra, asset-vault, re
 
 ## 1. 顶层设计 (Top-Level Design)
 
-`solum` 是 DervGen 面向全部 Go 服务端、CLI 与控制面工具的**零业务耦合多模块公共底座**（`go 1.27.4`，`CGO_ENABLED=0`），采用**共同复用原则（CRP）**将底座拆分为独立可版本化 Go 子模块，防止轻量子模块被迫拉入 PG/Redis/Gin/gRPC/OTel 重依赖：
+`solum` 是 DervGen 面向全部 Go 服务端、CLI 与控制面工具的**零业务耦合多模块公共底座**（`go 1.27.5`，`CGO_ENABLED=0`），采用**共同复用原则（CRP）**将底座拆分为独立可版本化 Go 子模块，防止轻量子模块被迫拉入 PG/Redis/Gin/gRPC/OTel 重依赖：
 
 ```text
   ┌─────────────────────────────────────────────────────────────────────┐
@@ -77,7 +77,7 @@ related_repos: [solum, all-overview, passport, foundary, castra, asset-vault, re
 
 ## 4. 关键约定与工程红线 (Conventions & Invariants)
 
-1. **Google Go 风格与热路径零分配 (`R-OPS-04`)**：全仓遵循 `go 1.27.4`、`golangci-lint` v2（含 `fieldalignment` 内存对齐）、`%w` 错误包装、显式 `context.Context` 传递与 `goleak.VerifyTestMain` 零协程泄漏。
+1. **Google Go 风格与热路径零分配 (`R-OPS-04`)**：全仓遵循 `go 1.27.5`、`golangci-lint` v2（含 `fieldalignment` 内存对齐）、`%w` 错误包装、显式 `context.Context` 传递与 `goleak.VerifyTestMain` 零协程泄漏。
 2. **Apache-2.0 开源洁净**：全仓源码、测试与注释严禁出现 `dervgen.com` 内部私有节点 IP、业务表名或明文密钥；禁止将 `replace => ../` 留在正式发版子模块 `go.mod` 中。
 3. **版本发布规范 (`R-OPS-02`)**：变更公开 API 后按 `PATCH+1` 为受影响子模块打 `<module>/vX.Y.Z` Tag 并验证私有 Go 模块代理返回 `HTTP/2 200`。
 4. **全生态全局约定与零信任安全加固收敛（`PLAN-0435` & `PLAN-0441` + `Wave R` ✅）**：全 16 模块完成 `PATCH+1` 锁步发版（`core/v0.8.4`、`server/v0.5.4`、`gin/v0.4.4`、`sandbox/v0.4.4`、`updater/v0.4.4`、`mcp/v0.4.4`、`pakvfs/v0.4.4`、`pal/v0.5.5`、`pg/v0.4.4`、`redis/v0.4.4`、`grpcutil/v0.3.2`、`otel/v0.4.2`、`rtc/v0.3.1`、`hdr/v0.2.4`、`telemetry/v0.3.4`、`testkit/v0.2.4`），100% 统一收敛 `core/procgroup`、全部 45/45 非零依子包 `goleak` 覆盖与 `SOLUM_INTERNAL_SIBLING_DRIFT` 机械守门。

@@ -3,7 +3,7 @@ name: solum-review
 description: "solum Layer 1 Go 多模块公共底座专属零信任 Review 技能：联动 review-framework、后端安全与数学专项，专检 16 模块 CRP 隔离、零分配对齐、goleak 与开源纯净。"
 ---
 
-# 🧱 `solum` 专属 Review 技能 (Layer 1 · Go 1.27.4 多模块基础底座)
+# 🧱 `solum` 专属 Review 技能 (Layer 1 · Go 1.27.5 多模块基础底座)
 
 > **三向 Review 联动**：
 > - **继承 Layer 1 总控**：`all-overview/devenv-skills/skills/review-framework/SKILL.md`
