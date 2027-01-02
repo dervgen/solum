@@ -44,10 +44,14 @@ const (
 	DefaultSessionTTL = 30 * time.Minute
 	// DefaultMaxSessions caps concurrent in-memory MCP sessions to prevent unbounded growth.
 	DefaultMaxSessions = 4096
+	// DefaultMaxSessionsPerTenant prevents one tenant from exhausting or evicting other tenants' sessions.
+	DefaultMaxSessionsPerTenant = 256
 	// DefaultJobTTL bounds how long async MCP jobs are retained in memory.
 	DefaultJobTTL = 1 * time.Hour
 	// DefaultMaxJobs caps concurrent in-memory async MCP jobs to prevent unbounded growth.
 	DefaultMaxJobs = 4096
+	// DefaultMaxJobsPerTenant prevents one tenant from exhausting or evicting other tenants' async jobs.
+	DefaultMaxJobsPerTenant = 256
 	// DefaultSyncBudget is the fast-ack threshold before switching to async job polling.
 	DefaultSyncBudget = 2 * time.Second
 
@@ -61,6 +65,7 @@ const (
 	fieldVersion         = "version"
 	schemeHTTP           = "http"
 	schemeHTTPS          = "https"
+	methodToolsList      = "tools/list"
 )
 
 const defaultServerVersion = "dev"
@@ -307,12 +312,13 @@ type Session struct {
 // SessionStore manages tenant-isolated MCP sessions in memory with bounded capacity,
 // injectable clock, TTL eviction, and eviction callbacks (FIND-254-10 / FIND-254-12).
 type SessionStore struct {
-	clock       func() time.Time
-	onEvict     func(tenantSub, sessionID string)
-	sessions    map[string]*Session
-	ttl         time.Duration
-	maxSessions int
-	mu          sync.RWMutex
+	clock        func() time.Time
+	onEvict      func(tenantSub, sessionID string)
+	sessions     map[string]*Session
+	ttl          time.Duration
+	maxSessions  int
+	maxPerTenant int
+	mu           sync.RWMutex
 }
 
 type evictedSession struct {
@@ -336,11 +342,13 @@ func NewSessionStoreWithOptions(ttl time.Duration, maxSessions int, clock func()
 	if clock == nil {
 		clock = time.Now
 	}
+	perTenant := min(DefaultMaxSessionsPerTenant, maxSessions)
 	return &SessionStore{
-		clock:       clock,
-		sessions:    make(map[string]*Session),
-		ttl:         ttl,
-		maxSessions: maxSessions,
+		clock:        clock,
+		sessions:     make(map[string]*Session),
+		ttl:          ttl,
+		maxSessions:  maxSessions,
+		maxPerTenant: perTenant,
 	}
 }
 
@@ -406,6 +414,12 @@ func (s *SessionStore) Create(tenantSub, protocolVersion string, pinnedProfiles 
 	s.mu.Lock()
 	now := s.nowUTC()
 	evicted := s.evictExpiredLocked(now)
+	if s.maxPerTenant > 0 {
+		if tenantCount, oldestTenantID, oldestTenantSess := s.tenantStatsLocked(tenantSub); tenantCount >= s.maxPerTenant && oldestTenantSess != nil {
+			delete(s.sessions, oldestTenantID)
+			evicted = append(evicted, evictedSession{tenantSub: oldestTenantSess.TenantSub, sessionID: oldestTenantID})
+		}
+	}
 	if s.maxSessions > 0 && len(s.sessions) >= s.maxSessions {
 		if oldestID, oldestSess := s.findOldestLocked(); oldestSess != nil {
 			delete(s.sessions, oldestID)
@@ -510,6 +524,23 @@ func (s *SessionStore) evictExpiredLocked(now time.Time) []evictedSession {
 	return evicted
 }
 
+func (s *SessionStore) tenantStatsLocked(tenantSub string) (int, string, *Session) {
+	count := 0
+	var oldestID string
+	var oldest *Session
+	for id, sess := range s.sessions {
+		if sess.TenantSub != tenantSub {
+			continue
+		}
+		count++
+		if oldest == nil || sess.LastAccessedAt.Before(oldest.LastAccessedAt) {
+			oldestID = id
+			oldest = sess
+		}
+	}
+	return count, oldestID, oldest
+}
+
 func (s *SessionStore) findOldestLocked() (string, *Session) {
 	var oldestID string
 	var oldest *Session
@@ -552,11 +583,12 @@ type AsyncJob struct {
 // JobStore tracks tenant-scoped async jobs for the <2s fast-ack MCP contract with
 // bounded capacity, TTL eviction, and injectable clock (FIND-254-10 / CHAOS-254-03).
 type JobStore struct {
-	clock   func() time.Time
-	jobs    map[string]*AsyncJob
-	ttl     time.Duration
-	maxJobs int
-	mu      sync.RWMutex
+	clock        func() time.Time
+	jobs         map[string]*AsyncJob
+	ttl          time.Duration
+	maxJobs      int
+	maxPerTenant int
+	mu           sync.RWMutex
 }
 
 // NewJobStore creates an empty JobStore with default TTL and capacity bounds.
@@ -575,11 +607,13 @@ func NewJobStoreWithOptions(ttl time.Duration, maxJobs int, clock func() time.Ti
 	if clock == nil {
 		clock = time.Now
 	}
+	perTenant := min(DefaultMaxJobsPerTenant, maxJobs)
 	return &JobStore{
-		clock:   clock,
-		jobs:    make(map[string]*AsyncJob),
-		ttl:     ttl,
-		maxJobs: maxJobs,
+		clock:        clock,
+		jobs:         make(map[string]*AsyncJob),
+		ttl:          ttl,
+		maxJobs:      maxJobs,
+		maxPerTenant: perTenant,
 	}
 }
 
@@ -634,6 +668,9 @@ func (j *JobStore) CreateRunning(tenantSub, workspaceID, toolName, stage string)
 	j.mu.Lock()
 	now := j.nowUTC()
 	j.evictExpiredLocked(now)
+	if j.maxPerTenant > 0 {
+		j.evictTenantOverflowLocked(tenantSub)
+	}
 	if j.maxJobs > 0 && len(j.jobs) >= j.maxJobs {
 		j.evictOneOldestLocked()
 	}
@@ -707,6 +744,40 @@ func (j *JobStore) evictExpiredLocked(now time.Time) {
 		if now.Sub(job.UpdatedAt) > j.ttl {
 			delete(j.jobs, id)
 		}
+	}
+}
+
+func (j *JobStore) evictTenantOverflowLocked(tenantSub string) {
+	count := 0
+	var oldestTerminalID string
+	var oldestTerminalAt time.Time
+	var oldestAnyID string
+	var oldestAnyAt time.Time
+	for id, job := range j.jobs {
+		if job.TenantSub != tenantSub {
+			continue
+		}
+		count++
+		if oldestAnyID == "" || job.UpdatedAt.Before(oldestAnyAt) {
+			oldestAnyID = id
+			oldestAnyAt = job.UpdatedAt
+		}
+		if job.Status != JobStatusRunning {
+			if oldestTerminalID == "" || job.UpdatedAt.Before(oldestTerminalAt) {
+				oldestTerminalID = id
+				oldestTerminalAt = job.UpdatedAt
+			}
+		}
+	}
+	if count < j.maxPerTenant {
+		return
+	}
+	if oldestTerminalID != "" {
+		delete(j.jobs, oldestTerminalID)
+		return
+	}
+	if oldestAnyID != "" {
+		delete(j.jobs, oldestAnyID)
 	}
 }
 

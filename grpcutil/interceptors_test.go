@@ -110,7 +110,8 @@ func TestObservabilityUnaryInterceptor_TraceMetricsAndPanic(t *testing.T) {
 		t.Fatalf("span name = %q, want %q", spans[0].Name(), "grpc."+method)
 	}
 
-	// 2. Application gRPC error preserves status code and marks span error.
+	// 2. Client-side gRPC error (NotFound) preserves status code and keeps span status Unset
+	// per OpenTelemetry gRPC server semantic conventions (only server-side failures set Error).
 	_, err = interceptor(inCtx, "req", &grpc.UnaryServerInfo{FullMethod: method}, func(_ context.Context, _ any) (any, error) {
 		return nil, status.Error(codes.NotFound, "asset not found")
 	})
@@ -118,8 +119,20 @@ func TestObservabilityUnaryInterceptor_TraceMetricsAndPanic(t *testing.T) {
 		t.Fatalf("status code = %v, want NotFound", status.Code(err))
 	}
 	spans = sr.Ended()
+	if spans[len(spans)-1].Status().Code != otelcodes.Unset {
+		t.Fatalf("expected Unset status on span for client NotFound, got %v", spans[len(spans)-1].Status().Code)
+	}
+
+	// 2b. Server-side gRPC error (Unavailable) marks span status Error.
+	_, err = interceptor(inCtx, "req", &grpc.UnaryServerInfo{FullMethod: method}, func(_ context.Context, _ any) (any, error) {
+		return nil, status.Error(codes.Unavailable, "backend unavailable")
+	})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("status code = %v, want Unavailable", status.Code(err))
+	}
+	spans = sr.Ended()
 	if spans[len(spans)-1].Status().Code != otelcodes.Error {
-		t.Fatalf("expected error status on span, got %v", spans[len(spans)-1].Status().Code)
+		t.Fatalf("expected Error status on span for server Unavailable, got %v", spans[len(spans)-1].Status().Code)
 	}
 
 	// 3. Panic recovery returns codes.Internal, records metric, and logs stack trace.

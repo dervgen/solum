@@ -86,6 +86,32 @@ func (s *PgStore) AppendTx(ctx context.Context, tx pgx.Tx, expectedVersion int64
 		return fmt.Errorf("eventsource: query max version: %w", err)
 	}
 	if currentVersion != expectedVersion {
+		// If every event in the batch carries an IdempotencyKey and all of them
+		// were already persisted on a prior attempt, treat the retry as idempotent.
+		allHaveKey := true
+		keys := make([]string, 0, len(events))
+		seen := make(map[string]struct{}, len(events))
+		for i := range events {
+			k := events[i].IdempotencyKey
+			if k == "" {
+				allHaveKey = false
+				break
+			}
+			if _, dup := seen[k]; !dup {
+				seen[k] = struct{}{}
+				keys = append(keys, k)
+			}
+		}
+		if allHaveKey && len(keys) > 0 {
+			var existing int
+			if qErr := tx.QueryRow(ctx,
+				`SELECT COUNT(DISTINCT idempotency_key) FROM event_log
+				 WHERE stream_type = $1 AND stream_id = $2 AND idempotency_key = ANY($3)`,
+				streamType, streamID, keys,
+			).Scan(&existing); qErr == nil && existing == len(keys) {
+				return nil
+			}
+		}
 		return ErrOptimisticLock
 	}
 

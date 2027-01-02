@@ -388,7 +388,17 @@ func applySingleMigration(ctx context.Context, conn *pgxpool.Conn, m MigrationFi
 	if err != nil {
 		return fmt.Errorf("migrate: begin tx %s: %w", m.Version, err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer rbCancel()
+		if rbErr := tx.Rollback(rbCtx); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+			slog.Warn("migrate: rollback failed", "version", m.Version, "error", rbErr)
+		}
+	}()
 
 	if strings.TrimSpace(m.SQL) != "" {
 		if _, err := tx.Exec(ctx, m.SQL); err != nil {
@@ -406,5 +416,6 @@ func applySingleMigration(ctx context.Context, conn *pgxpool.Conn, m MigrationFi
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("migrate: commit %s: %w", m.Version, err)
 	}
+	committed = true
 	return nil
 }

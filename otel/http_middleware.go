@@ -12,12 +12,24 @@ import (
 
 type otelStatusRecorder struct {
 	http.ResponseWriter
-	status int
+	status      int
+	wroteHeader bool
 }
 
 func (sr *otelStatusRecorder) WriteHeader(code int) {
+	if sr.wroteHeader {
+		return
+	}
+	sr.wroteHeader = true
 	sr.status = code
 	sr.ResponseWriter.WriteHeader(code)
+}
+
+func (sr *otelStatusRecorder) Write(p []byte) (int, error) {
+	if !sr.wroteHeader {
+		sr.WriteHeader(http.StatusOK)
+	}
+	return sr.ResponseWriter.Write(p)
 }
 
 func (sr *otelStatusRecorder) Unwrap() http.ResponseWriter {
@@ -27,8 +39,8 @@ func (sr *otelStatusRecorder) Unwrap() http.ResponseWriter {
 // MiddlewareHTTP wraps a standard net/http handler with OpenTelemetry server span
 // extraction, span recording, and HTTP status error tagging.
 func MiddlewareHTTP(serviceName string, next http.Handler) http.Handler {
-	tracer := otel.Tracer(serviceName)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tracer := otel.Tracer(serviceName)
 		ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
 		spanName := r.Method + " " + r.URL.Path
 		if r.Pattern != "" {
@@ -41,15 +53,23 @@ func MiddlewareHTTP(serviceName string, next http.Handler) http.Handler {
 				attribute.String("url.path", r.URL.Path),
 			),
 		)
-		defer span.End()
-
 		rec := &otelStatusRecorder{ResponseWriter: w, status: http.StatusOK}
+		panicked := true
+		defer func() {
+			status := rec.status
+			if panicked {
+				status = http.StatusInternalServerError
+				span.SetStatus(codes.Error, "panic")
+			} else if status >= http.StatusInternalServerError {
+				span.SetStatus(codes.Error, http.StatusText(status))
+			}
+			span.SetAttributes(attribute.Int("http.response.status_code", status))
+			span.End()
+		}()
+
 		if next != nil {
 			next.ServeHTTP(rec, r.WithContext(ctx))
 		}
-		span.SetAttributes(attribute.Int("http.response.status_code", rec.status))
-		if rec.status >= http.StatusInternalServerError {
-			span.SetStatus(codes.Error, http.StatusText(rec.status))
-		}
+		panicked = false
 	})
 }

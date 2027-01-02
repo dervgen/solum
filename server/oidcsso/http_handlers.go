@@ -3,6 +3,7 @@ package oidcsso
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -211,6 +212,14 @@ func isCrossOriginOIDCHTTPRequest(r *http.Request, client *Client) bool {
 	return false
 }
 
+func publicHookErrorMessage(err error) string {
+	var appErr *solumerrors.AppError
+	if errors.As(err, &appErr) && strings.TrimSpace(appErr.Message) != "" {
+		return appErr.Message
+	}
+	return "authentication rejected"
+}
+
 func isSafeOIDCHTTPMethod(method string) bool {
 	switch method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
@@ -261,7 +270,7 @@ func handleOIDCHTTPGetCallback(client *Client, hook HTTPOnAuthenticatedHook) htt
 		if hook != nil {
 			if hookErr := hook(r.Context(), r, res); hookErr != nil {
 				client.DeleteSessionCookie(r.Context(), res.SealedCookie)
-				solumerrors.WriteCodeHTTP(w, http.StatusForbidden, solumerrors.ECForbidden, hookErr.Error(), nil, "")
+				solumerrors.WriteCodeHTTP(w, http.StatusForbidden, solumerrors.ECForbidden, publicHookErrorMessage(hookErr), nil, "")
 				return
 			}
 		}
@@ -294,7 +303,7 @@ func handleOIDCHTTPPostCallback(client *Client, hook HTTPOnAuthenticatedHook) ht
 		if hook != nil {
 			if hookErr := hook(r.Context(), r, res); hookErr != nil {
 				client.DeleteSessionCookie(r.Context(), res.SealedCookie)
-				solumerrors.WriteCodeHTTP(w, http.StatusForbidden, solumerrors.ECForbidden, hookErr.Error(), nil, "")
+				solumerrors.WriteCodeHTTP(w, http.StatusForbidden, solumerrors.ECForbidden, publicHookErrorMessage(hookErr), nil, "")
 				return
 			}
 		}

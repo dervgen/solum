@@ -347,21 +347,27 @@ func (c *HTTPClient) CallToolWithToken(ctx context.Context, bearerToken, toolNam
 // Whenever notifications/tools/list_changed arrives, it refreshes the bounded tool catalog
 // and invokes onToolsChanged (if non-nil).
 func (c *HTTPClient) WatchNotifications(ctx context.Context, onToolsChanged func(tools []mcp.Tool)) error {
-	if c.SessionID() == "" {
+	tok, tErr := c.resolveToken(ctx, "")
+	if tErr != nil {
+		return tErr
+	}
+	sid := c.sessionIDFor(tok)
+	if sid == "" {
 		if err := c.Initialize(ctx); err != nil {
 			return err
 		}
+		sid = c.sessionIDFor(tok)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpointURL, http.NoBody)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Accept", "text/event-stream")
-	if sid := c.SessionID(); sid != "" {
+	if sid != "" {
 		req.Header.Set(mcp.HeaderSessionID, sid)
 	}
 	req.Header.Set(mcp.HeaderProtocolVersion, c.NegotiatedProtocolVersion())
-	if tok, tErr := c.resolveToken(ctx, ""); tErr == nil && tok != "" {
+	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 
@@ -406,7 +412,11 @@ func (c *HTTPClient) WatchNotifications(ctx context.Context, onToolsChanged func
 
 // Close sends HTTP DELETE to tear down the remote MCP session if established.
 func (c *HTTPClient) Close(ctx context.Context) error {
-	sid := c.SessionID()
+	tok, tErr := c.resolveToken(ctx, "")
+	if tErr != nil {
+		tok = c.bearerToken
+	}
+	sid := c.sessionIDFor(tok)
 	if sid == "" {
 		return nil
 	}
@@ -415,7 +425,7 @@ func (c *HTTPClient) Close(ctx context.Context) error {
 		return err
 	}
 	req.Header.Set(mcp.HeaderSessionID, sid)
-	if tok, tErr := c.resolveToken(ctx, ""); tErr == nil && tok != "" {
+	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	resp, err := c.httpClient.Do(req) //nolint:gosec // G704: endpointURL validated in NewHTTPClient
@@ -424,11 +434,7 @@ func (c *HTTPClient) Close(ctx context.Context) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	if tok, tErr := c.resolveToken(ctx, ""); tErr == nil {
-		c.setSessionIDFor(tok, "")
-	} else {
-		c.setSessionIDFor(c.bearerToken, "")
-	}
+	c.setSessionIDFor(tok, "")
 	return nil
 }
 
@@ -439,14 +445,20 @@ func DiscoverProtectedResource(ctx context.Context, httpClient *http.Client, end
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return nil, fmt.Errorf("mcp/client: invalid endpoint URL %q", endpointURL)
 	}
-	metaURL := u.Scheme + "://" + u.Host + "/.well-known/oauth-protected-resource"
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" {
+		host := strings.ToLower(u.Hostname())
+		isLoopback := host == "localhost" || host == "127.0.0.1" || host == "::1"
+		if scheme != "http" || !allowLoopbackHTTP || !isLoopback {
+			return nil, fmt.Errorf("mcp/client: endpoint URL %q must use https (or loopback http when allowLoopbackHTTP=true)", endpointURL)
+		}
+	}
+	metaURL := scheme + "://" + u.Host + "/.well-known/oauth-protected-resource"
 	hc := httpClient
 	if hc == nil {
-		if allowLoopbackHTTP {
-			hc = &http.Client{Timeout: 10 * time.Second}
-		} else {
-			hc = netguard.NewSafeHTTPClient(10 * time.Second)
-		}
+		hc = netguard.NewSafeHTTPClient(10*time.Second, netguard.Policy{
+			AllowLoopback: allowLoopbackHTTP,
+		})
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, http.NoBody)
 	if err != nil {
@@ -461,9 +473,13 @@ func DiscoverProtectedResource(ctx context.Context, httpClient *http.Client, end
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("mcp/client protected resource metadata status %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	const maxMetadataBytes = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(body) > maxMetadataBytes {
+		return nil, fmt.Errorf("mcp/client protected resource metadata exceeds %d bytes", maxMetadataBytes)
 	}
 	var meta mcp.ProtectedResourceMetadata
 	if err := json.Unmarshal(body, &meta); err != nil {

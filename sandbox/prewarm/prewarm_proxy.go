@@ -58,6 +58,7 @@ type SSRFProxy struct {
 	ln                 net.Listener
 	srv                *http.Server
 	allowedPorts       map[int]bool
+	activeConns        map[net.Conn]struct{}
 	dialContext        func(ctx context.Context, network, addr string) (net.Conn, error)
 	transport          *http.Transport
 	closedCh           chan struct{}
@@ -66,6 +67,7 @@ type SSRFProxy struct {
 	sockPath           string
 	blockedCount       atomic.Int64
 	allowedCount       atomic.Int64
+	connMu             sync.Mutex
 	closeOnce          sync.Once
 	skipHostValidation bool
 }
@@ -113,6 +115,7 @@ func StartSSRFProxy(ctx context.Context, sockPath string, opts SSRFProxyOptions)
 		sockPath:           sockPath,
 		ln:                 ln,
 		allowedPorts:       ports,
+		activeConns:        make(map[net.Conn]struct{}),
 		dialContext:        dialFn,
 		transport:          tr,
 		closedCh:           make(chan struct{}),
@@ -172,6 +175,7 @@ func (p *SSRFProxy) shutdownInternal() error {
 	var err error
 	p.closeOnce.Do(func() {
 		close(p.closedCh)
+		p.closeActiveConns()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		err = p.srv.Shutdown(shutCtx)
@@ -279,13 +283,25 @@ func (p *SSRFProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	p.trackConn(clientConn)
+	p.trackConn(upConn)
+	defer func() {
+		p.untrackConn(clientConn)
+		p.untrackConn(upConn)
+		closeQuiet(upConn)
+		closeQuiet(clientConn)
+	}()
+
+	type closeWriter interface {
+		CloseWrite() error
+	}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		_, _ = io.Copy(upConn, bufRW)
-		if tc, ok := upConn.(*net.TCPConn); ok {
-			if cErr := tc.CloseWrite(); cErr != nil {
+		if cw, ok := upConn.(closeWriter); ok {
+			if cErr := cw.CloseWrite(); cErr != nil {
 				slog.Debug("prewarm closeWrite upstream", "error", cErr)
 			}
 		}
@@ -293,15 +309,51 @@ func (p *SSRFProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer wg.Done()
 		_, _ = io.Copy(clientConn, upConn)
-		if tc, ok := clientConn.(*net.TCPConn); ok {
-			if cErr := tc.CloseWrite(); cErr != nil {
+		if cw, ok := clientConn.(closeWriter); ok {
+			if cErr := cw.CloseWrite(); cErr != nil {
 				slog.Debug("prewarm closeWrite client", "error", cErr)
 			}
 		}
 	}()
 	wg.Wait()
-	closeQuiet(upConn)
-	closeQuiet(clientConn)
+}
+
+func (p *SSRFProxy) trackConn(c net.Conn) {
+	if c == nil {
+		return
+	}
+	p.connMu.Lock()
+	select {
+	case <-p.closedCh:
+		p.connMu.Unlock()
+		closeQuiet(c)
+		return
+	default:
+		p.activeConns[c] = struct{}{}
+	}
+	p.connMu.Unlock()
+}
+
+func (p *SSRFProxy) untrackConn(c net.Conn) {
+	if c == nil {
+		return
+	}
+	p.connMu.Lock()
+	delete(p.activeConns, c)
+	p.connMu.Unlock()
+}
+
+func (p *SSRFProxy) closeActiveConns() {
+	p.connMu.Lock()
+	conns := make([]net.Conn, 0, len(p.activeConns))
+	for c := range p.activeConns {
+		conns = append(conns, c)
+	}
+	clear(p.activeConns)
+	p.connMu.Unlock()
+	for _, c := range conns {
+		closeQuiet(c)
+	}
 }
 
 func (p *SSRFProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {

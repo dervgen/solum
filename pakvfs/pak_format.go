@@ -1,10 +1,12 @@
 package pakvfs
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
 	"hash/fnv"
+	"io"
 	"math"
 	"sort"
 	"sync"
@@ -16,7 +18,11 @@ import (
 
 var pakZstdDecoderPool = sync.Pool{
 	New: func() any {
-		dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true))
+		dec, err := zstd.NewReader(nil,
+			zstd.WithDecoderConcurrency(1),
+			zstd.WithDecoderLowmem(true),
+			zstd.WithDecoderMaxMemory(uint64(pakMaxEntryCacheBytes)),
+		)
 		if err != nil {
 			return nil
 		}
@@ -89,6 +95,7 @@ func parseCHKFTable(tbl []byte, entry PakEntry) (uint32, []pakChunkRecord, error
 			expectedRaw = entry.UncompressedSize - uint64(i)*uint64(chunkSize)
 		}
 		if uint64(rec.uncompressedSize) != expectedRaw ||
+			(rec.uncompressedSize > 0 && rec.compressedSize == 0) ||
 			rec.compressedSize > rec.uncompressedSize ||
 			(rec.compression == pakCompNone && rec.compressedSize != rec.uncompressedSize) {
 			return 0, nil, fmt.Errorf("pak chkf invalid chunk %d sizes (%d -> %d, expected %d): %w",
@@ -125,13 +132,29 @@ func decompressPakPayload(comp uint8, src []byte, expectedLen int) ([]byte, erro
 		}
 		if dec == nil {
 			var err error
-			dec, err = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true))
+			dec, err = zstd.NewReader(nil,
+				zstd.WithDecoderConcurrency(1),
+				zstd.WithDecoderLowmem(true),
+				zstd.WithDecoderMaxMemory(uint64(pakMaxEntryCacheBytes)),
+			)
 			if err != nil {
 				return nil, fmt.Errorf("zstd init: %w", err)
 			}
 		}
-		out, decErr := dec.DecodeAll(src, make([]byte, 0, expectedLen))
-		pakZstdDecoderPool.Put(dec)
+		if resetErr := dec.Reset(bytes.NewReader(src)); resetErr != nil {
+			if dec.Reset(nil) == nil {
+				pakZstdDecoderPool.Put(dec)
+			} else {
+				dec.Close()
+			}
+			return nil, fmt.Errorf("zstd reset: %w", resetErr)
+		}
+		out, decErr := io.ReadAll(io.LimitReader(dec, int64(expectedLen)+1))
+		if dec.Reset(nil) == nil {
+			pakZstdDecoderPool.Put(dec)
+		} else {
+			dec.Close()
+		}
 		if decErr != nil {
 			return nil, fmt.Errorf("zstd decode: %w", decErr)
 		}

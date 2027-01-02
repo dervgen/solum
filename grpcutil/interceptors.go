@@ -63,9 +63,16 @@ func newHandlingSecondsHistogram() *prometheus.HistogramVec {
 
 func initMetrics() {
 	metricsOnce.Do(func() {
-		grpcServerHandledTotal = newHandledTotalCounter()
-		grpcServerHandlingSeconds = newHandlingSecondsHistogram()
-		prometheus.MustRegister(grpcServerHandledTotal, grpcServerHandlingSeconds)
+		handled, err := registerCounterVec(prometheus.DefaultRegisterer, newHandledTotalCounter())
+		if err != nil {
+			handled = newHandledTotalCounter()
+		}
+		handling, err := registerHistogramVec(prometheus.DefaultRegisterer, newHandlingSecondsHistogram())
+		if err != nil {
+			handling = newHandlingSecondsHistogram()
+		}
+		grpcServerHandledTotal = handled
+		grpcServerHandlingSeconds = handling
 	})
 }
 
@@ -341,7 +348,9 @@ func finishServerCall(
 			recordErr = panicErr
 		}
 		span.RecordError(recordErr)
-		span.SetStatus(otelcodes.Error, codeStr)
+		if isServerErrorCode(stCode) {
+			span.SetStatus(otelcodes.Error, codeStr)
+		}
 	}
 	span.End()
 
@@ -361,4 +370,15 @@ func finishServerCall(
 		"code", codeStr,
 		"duration_ms", duration*1000,
 	)
+}
+
+// isServerErrorCode implements OpenTelemetry gRPC server semantic conventions:
+// only server-side failure codes mark the server span status as Error.
+func isServerErrorCode(code codes.Code) bool {
+	switch code {
+	case codes.Unknown, codes.DeadlineExceeded, codes.Unimplemented, codes.Internal, codes.Unavailable, codes.DataLoss:
+		return true
+	default:
+		return false
+	}
 }

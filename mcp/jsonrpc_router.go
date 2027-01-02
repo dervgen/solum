@@ -69,7 +69,7 @@ func (h *Handler) handlePost(w http.ResponseWriter, r *http.Request, principal P
 	sessionID := strings.TrimSpace(r.Header.Get(HeaderSessionID))
 	isNotification := req.Method == "notifications/initialized" || strings.HasPrefix(req.Method, "notifications/")
 	isPing := req.Method == "ping"
-	isReadOnlyDiscovery := req.Method == "tools/list" ||
+	isReadOnlyDiscovery := req.Method == methodToolsList ||
 		req.Method == "resources/list" ||
 		req.Method == "resources/read" ||
 		req.Method == "prompts/list" ||
@@ -348,9 +348,15 @@ func extractToolCallNameAndArgs(params json.RawMessage) (string, json.RawMessage
 }
 
 func resultHasIsError(res any) bool {
-	if m, ok := res.(map[string]any); ok {
-		b, isBool := m["isError"].(bool)
+	switch v := res.(type) {
+	case ToolResult:
+		return v.IsError
+	case *ToolResult:
+		return v != nil && v.IsError
+	case map[string]any:
+		b, isBool := v["isError"].(bool)
 		return isBool && b
+	default:
+		return false
 	}
-	return false
 }

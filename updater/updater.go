@@ -119,6 +119,7 @@ type UpdateResult struct {
 	LatestVersion   string `json:"latest_version"`
 	ManifestETag    string `json:"manifest_etag,omitempty"`
 	StagedPath      string `json:"staged_path,omitempty"`
+	StagedSHA256    string `json:"staged_sha256,omitempty"`
 	BackupPath      string `json:"backup_path,omitempty"`
 	Mode            string `json:"mode"`
 	Status          string `json:"status,omitempty"`
@@ -1115,6 +1116,7 @@ func RunSelfUpdate(ctx context.Context, opts UpdateOptions) (UpdateResult, error
 		cleanupTmp = false
 		res.Staged = true
 		res.StagedPath = tmpPath
+		res.StagedSHA256 = gotSHA
 		res.Status = "staged"
 		res.Message = fmt.Sprintf("staged %s -> %s", opts.CurrentVersion, manifest.Version)
 		return res, nil

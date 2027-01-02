@@ -3,11 +3,13 @@ package updater
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -254,4 +256,124 @@ func (st UpdateState) Snapshot(cfg AutoUpdateConfig, currentVersion string) Upda
 		snap.UpdateAvailable = true
 	}
 	return snap
+}
+
+func verifyFileSHA256(path, expectedHex string) error {
+	want := strings.ToLower(strings.TrimSpace(expectedHex))
+	if len(want) != 64 {
+		return errors.New("updater: invalid expected sha256 digest length")
+	}
+	// #nosec G304 -- path is the internal staged update binary created in targetDir.
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("updater: open staged binary for re-verification: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, io.LimitReader(f, maxUpdateBinaryBytes+1)); err != nil {
+		return fmt.Errorf("updater: hash staged binary: %w", err)
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+		return fmt.Errorf("updater: staged binary sha256 changed before install (got %s, want %s)", got, want)
+	}
+	return nil
+}
+
+// RecordPendingStartup increments the crash-loop counter on boot while an update
+// is in pending_verify. If CrashCount reaches maxVerifyCrashCount (3) or now has
+// passed VerifyDeadline, it rolls back targetPath from BackupPath, blacklists
+// ToVersion in FailedVersions, transitions Phase to rolled_back, and returns
+// rolledBack=true.
+func RecordPendingStartup(stateDir, targetPath string, now time.Time) (bool, UpdateState, error) {
+	if strings.TrimSpace(stateDir) == "" {
+		return false, UpdateState{}, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	lock, err := atomicfile.AcquireDirLock(filepath.Join(stateDir, updateLockFileName))
+	if err != nil {
+		return false, UpdateState{}, fmt.Errorf("updater: acquire state lock: %w", err)
+	}
+	defer closeBestEffort(lock)
+
+	st, err := LoadUpdateState(stateDir)
+	if err != nil {
+		return false, UpdateState{}, err
+	}
+	if st.Phase != statePendingVerify {
+		return false, st, nil
+	}
+	st.CrashCount++
+	expired := !st.VerifyDeadline.IsZero() && now.After(st.VerifyDeadline)
+	if st.CrashCount >= maxVerifyCrashCount || expired {
+		if st.BackupPath != "" && strings.TrimSpace(targetPath) != "" {
+			if rbErr := RollbackFromBackup(st.BackupPath, targetPath); rbErr != nil {
+				st.LastError = rbErr.Error()
+				saveErr := SaveUpdateState(stateDir, st)
+				return false, st, fmt.Errorf("updater: pending verification rollback failed: %w", errors.Join(rbErr, saveErr))
+			}
+		}
+		st.RecordFailedVersion(st.ToVersion)
+		st.Phase = stateRolledBack
+		st.LastStatus = stateRolledBack
+		st.BackupPath = ""
+		if expired {
+			st.LastError = "pending verification deadline exceeded; rolled back"
+		} else {
+			st.LastError = fmt.Sprintf("crash loop detected (%d/%d); rolled back", st.CrashCount, maxVerifyCrashCount)
+		}
+		if saveErr := SaveUpdateState(stateDir, st); saveErr != nil {
+			return true, st, saveErr
+		}
+		return true, st, nil
+	}
+	if saveErr := SaveUpdateState(stateDir, st); saveErr != nil {
+		return false, st, saveErr
+	}
+	return false, st, nil
+}
+
+// ConfirmPendingVerification promotes a pending_verify update to verified once
+// updateStabilityDuration (60s) has elapsed since StartedAt, removing the old
+// backup binary and recording LastGoodVersion.
+func ConfirmPendingVerification(stateDir string, now time.Time) (UpdateState, error) {
+	if strings.TrimSpace(stateDir) == "" {
+		return UpdateState{}, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	lock, err := atomicfile.AcquireDirLock(filepath.Join(stateDir, updateLockFileName))
+	if err != nil {
+		return UpdateState{}, fmt.Errorf("updater: acquire state lock: %w", err)
+	}
+	defer closeBestEffort(lock)
+
+	st, err := LoadUpdateState(stateDir)
+	if err != nil {
+		return UpdateState{}, err
+	}
+	if st.Phase != statePendingVerify {
+		return st, nil
+	}
+	if !st.StartedAt.IsZero() && now.Sub(st.StartedAt) < updateStabilityDuration {
+		return st, nil
+	}
+	if st.BackupPath != "" {
+		if rmErr := os.Remove(st.BackupPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			st.LastError = rmErr.Error()
+		}
+	}
+	st.Phase = "verified"
+	st.LastStatus = "verified"
+	st.LastGoodVersion = st.ToVersion
+	st.BackupPath = ""
+	st.CrashCount = 0
+	st.LastError = ""
+	if saveErr := SaveUpdateState(stateDir, st); saveErr != nil {
+		return st, saveErr
+	}
+	return st, nil
 }

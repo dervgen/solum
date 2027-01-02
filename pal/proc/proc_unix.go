@@ -4,13 +4,12 @@ package proc
 
 import (
 	"os/exec"
-	"syscall"
+
+	coreprocgroup "github.com/dervgen/solum/core/procgroup"
 )
 
 func ConfigureWorkerCmd(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setpgid: true,
-	}
+	coreprocgroup.SetProcessGroup(cmd)
 }
 
 func AttachWorkerJob(_ *exec.Cmd) func() {

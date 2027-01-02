@@ -93,7 +93,13 @@ func CollectMaskArgs(hostRoot, mountTarget string, opts MaskWalkOptions) ([]stri
 			return nil
 		}
 		// Never bind-mount symlinks because bwrap follows symlinks in the mount namespace.
+		// If a symlink matches a masked sensitive path (nested .git or ShouldMask), fail closed
+		// instead of silently leaving a sensitive path unmasked inside the sandbox.
 		if d.Type()&os.ModeSymlink != 0 {
+			if (opts.MaskNestedGit && isNestedGitPath(p)) ||
+				(opts.ShouldMask != nil && (opts.ShouldMask(p, false) || opts.ShouldMask(p+"/", true))) {
+				return fmt.Errorf("bwrap: sensitive masked path %q is a symlink (fail-closed)", p)
+			}
 			return nil
 		}
 		if opts.MaskNestedGit && isNestedGitPath(p) {

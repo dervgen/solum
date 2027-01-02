@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -128,7 +129,7 @@ func BuildMarkdown(spec Spec) (string, error) {
 	var b strings.Builder
 	b.WriteString("---\n")
 	b.WriteString("name: " + name + "\n")
-	b.WriteString("description: " + desc + "\n")
+	b.WriteString("description: " + strconv.Quote(desc) + "\n")
 	b.WriteString("---\n\n")
 	b.WriteString("# " + title + "\n\n")
 	if ep != "" {

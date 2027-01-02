@@ -314,7 +314,7 @@ func (a *Authenticator) VerifyToken(ctx context.Context, tokenStr string) (*Clai
 	if claims.Subject == "" {
 		return nil, "", errors.New("token missing subject claim")
 	}
-	if a.cfg.Audience != "" {
+	if a.requireAudience || a.cfg.Audience != "" {
 		if !VerifyAudience(claims, a.cfg.Audience, a.requireAudience) {
 			auds, audErr := claims.GetAudience()
 			if audErr != nil || len(auds) == 0 {

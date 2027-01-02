@@ -65,6 +65,7 @@ type MTLSReloader struct {
 	snap      *mtlsSnapshot
 	cfg       MTLSConfig
 	mu        sync.RWMutex
+	reloadMu  sync.Mutex
 }
 
 // LoadMTLSFromEnv reads mutual TLS settings from process environment variables.
@@ -212,13 +213,19 @@ func (r *MTLSReloader) currentSnapshot() *mtlsSnapshot {
 		return snap
 	}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if now.Sub(r.lastCheck) < interval {
-		return r.snap
-	}
-	r.lastCheck = now
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
 
+	r.mu.RLock()
+	snap = r.snap
+	stillStale := now.Sub(r.lastCheck) >= interval
+	r.mu.RUnlock()
+	if !stillStale {
+		return snap
+	}
+
+	// Perform disk I/O and PEM parsing outside r.mu so concurrent TLS handshakes
+	// never stall on filesystem latency.
 	// #nosec G304 -- operator-configured PKI paths validated at startup.
 	caPEM, caErr := os.ReadFile(r.cfg.CAFile)
 	// #nosec G304 -- operator-configured PKI paths validated at startup.
@@ -232,16 +239,24 @@ func (r *MTLSReloader) currentSnapshot() *mtlsSnapshot {
 			"cert_file", r.cfg.CertFile, "cert_err", certErr,
 			"key_file", r.cfg.KeyFile, "key_err", keyErr,
 		)
-		return r.snap
+		r.mu.Lock()
+		r.lastCheck = now
+		cur := r.snap
+		r.mu.Unlock()
+		return cur
 	}
 
 	caSum := sha256.Sum256(caPEM)
 	certSum := sha256.Sum256(certPEM)
 	keySum := sha256.Sum256(keyPEM)
-	if bytes.Equal(caSum[:], r.snap.caDigest[:]) &&
-		bytes.Equal(certSum[:], r.snap.certDigest[:]) &&
-		bytes.Equal(keySum[:], r.snap.keyDigest[:]) {
-		return r.snap
+	if bytes.Equal(caSum[:], snap.caDigest[:]) &&
+		bytes.Equal(certSum[:], snap.certDigest[:]) &&
+		bytes.Equal(keySum[:], snap.keyDigest[:]) {
+		r.mu.Lock()
+		r.lastCheck = now
+		cur := r.snap
+		r.mu.Unlock()
+		return cur
 	}
 
 	pool := x509.NewCertPool()
@@ -249,7 +264,11 @@ func (r *MTLSReloader) currentSnapshot() *mtlsSnapshot {
 		slog.Warn("httpclient: mTLS CA PEM parse failed during reload; preserving previous snapshot",
 			"ca_file", r.cfg.CAFile,
 		)
-		return r.snap
+		r.mu.Lock()
+		r.lastCheck = now
+		cur := r.snap
+		r.mu.Unlock()
+		return cur
 	}
 	cert, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
@@ -259,16 +278,24 @@ func (r *MTLSReloader) currentSnapshot() *mtlsSnapshot {
 			"key_file", r.cfg.KeyFile,
 			"error", err,
 		)
-		return r.snap
+		r.mu.Lock()
+		r.lastCheck = now
+		cur := r.snap
+		r.mu.Unlock()
+		return cur
 	}
-	r.snap = &mtlsSnapshot{
+	next := &mtlsSnapshot{
 		caPool:     pool,
 		cert:       &cert,
 		caDigest:   caSum,
 		certDigest: certSum,
 		keyDigest:  keySum,
 	}
-	return r.snap
+	r.mu.Lock()
+	r.snap = next
+	r.lastCheck = now
+	r.mu.Unlock()
+	return next
 }
 
 // GetCertificate implements tls.Config.GetCertificate with transparent hot-reload.
