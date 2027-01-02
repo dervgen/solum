@@ -2,6 +2,7 @@ package solumgin
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ const (
 	oidcJSONKeyUser          = "user"
 	oidcJSONKeyExpiresAt     = "expires_at"
 	oidcJSONKeyAuthenticated = "authenticated"
+	maxOIDCCallbackBodyBytes = 16 << 10
 )
 
 // OnAuthenticatedHook runs synchronously after OIDC token verification succeeds.
@@ -117,7 +119,9 @@ func SessionToBearerMiddleware(client *oidcsso.Client) gin.HandlerFunc {
 		if client != nil && strings.TrimSpace(c.GetHeader("Authorization")) == "" {
 			if isSafeHTTPMethod(c.Request.Method) || !isCrossOriginOIDCRequest(c, client) {
 				if sess, err := readOIDCSession(c, client, false); err == nil && sess != nil && sess.AccessToken != "" {
-					c.Request.Header.Set("Authorization", "Bearer "+sess.AccessToken)
+					req := c.Request.Clone(c.Request.Context())
+					req.Header.Set("Authorization", "Bearer "+sess.AccessToken)
+					c.Request = req
 				}
 			}
 		}
@@ -168,6 +172,14 @@ func isSafeHTTPMethod(method string) bool {
 	}
 }
 
+func publicOIDCHookErrorMessage(err error) string {
+	var appErr *solumerrors.AppError
+	if errors.As(err, &appErr) && strings.TrimSpace(appErr.Message) != "" {
+		return appErr.Message
+	}
+	return "authentication rejected"
+}
+
 func handleOIDCGetCallback(client *oidcsso.Client, hook OnAuthenticatedHook) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if oauthErr := strings.TrimSpace(c.Query("error")); oauthErr != "" {
@@ -188,7 +200,7 @@ func handleOIDCGetCallback(client *oidcsso.Client, hook OnAuthenticatedHook) gin
 		if hook != nil {
 			if hookErr := hook(c.Request.Context(), c, res); hookErr != nil {
 				client.DeleteSessionCookie(c.Request.Context(), res.SealedCookie)
-				RespondError(c, http.StatusForbidden, solumerrors.ECForbidden, hookErr.Error(), nil)
+				RespondError(c, http.StatusForbidden, solumerrors.ECForbidden, publicOIDCHookErrorMessage(hookErr), nil)
 				return
 			}
 		}
@@ -199,6 +211,13 @@ func handleOIDCGetCallback(client *oidcsso.Client, hook OnAuthenticatedHook) gin
 
 func handleOIDCPostCallback(client *oidcsso.Client, hook OnAuthenticatedHook) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if isCrossOriginOIDCRequest(c, client) {
+			RespondError(c, http.StatusForbidden, solumerrors.ECForbidden, "cross-origin callback rejected", nil)
+			return
+		}
+		if c.Request != nil && c.Request.Body != nil {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxOIDCCallbackBodyBytes)
+		}
 		var body struct {
 			Code  string `json:"code"`
 			State string `json:"state"`
@@ -215,7 +234,7 @@ func handleOIDCPostCallback(client *oidcsso.Client, hook OnAuthenticatedHook) gi
 		if hook != nil {
 			if hookErr := hook(c.Request.Context(), c, res); hookErr != nil {
 				client.DeleteSessionCookie(c.Request.Context(), res.SealedCookie)
-				RespondError(c, http.StatusForbidden, solumerrors.ECForbidden, hookErr.Error(), nil)
+				RespondError(c, http.StatusForbidden, solumerrors.ECForbidden, publicOIDCHookErrorMessage(hookErr), nil)
 				return
 			}
 		}

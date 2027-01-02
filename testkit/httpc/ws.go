@@ -22,6 +22,7 @@ import (
 
 const (
 	wsGUID        = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+	wsOpcodeCont  = 0x0
 	wsOpcodeText  = 0x1
 	wsOpcodeBin   = 0x2
 	wsOpcodeClose = 0x8
@@ -72,12 +73,12 @@ func DialWS(ctx context.Context, rawURL string, opts WSOptions) (*WSConn, error)
 	}
 	useTLS := u.Scheme == "wss" || u.Scheme == "https"
 	host := u.Host
-	if !strings.Contains(host, ":") {
+	if u.Port() == "" {
+		defaultPort := "80"
 		if useTLS {
-			host += ":443"
-		} else {
-			host += ":80"
+			defaultPort = "443"
 		}
+		host = net.JoinHostPort(u.Hostname(), defaultPort)
 	}
 	timeout := opts.Timeout
 	if timeout <= 0 {
@@ -86,7 +87,11 @@ func DialWS(ctx context.Context, rawURL string, opts WSOptions) (*WSConn, error)
 	dialer := &net.Dialer{Timeout: timeout}
 	var conn net.Conn
 	if useTLS {
-		conn, err = tls.DialWithDialer(dialer, "tcp", host, &tls.Config{MinVersion: tls.VersionTLS12})
+		tlsDialer := &tls.Dialer{
+			NetDialer: dialer,
+			Config:    &tls.Config{MinVersion: tls.VersionTLS12},
+		}
+		conn, err = tlsDialer.DialContext(ctx, "tcp", host)
 	} else {
 		conn, err = dialer.DialContext(ctx, "tcp", host)
 	}
@@ -237,11 +242,15 @@ func (w *WSConn) ReadText(timeout time.Duration) (string, error) {
 		}()
 	}
 
+	const maxMessageBytes = 16 << 20
+	var msgBuf []byte
+	inFrag := false
 	for {
 		var hdr [2]byte
 		if _, err := io.ReadFull(w.br, hdr[:]); err != nil {
 			return "", err
 		}
+		fin := (hdr[0] & 0x80) != 0
 		opcode := hdr[0] & 0x0F
 		masked := (hdr[1] & 0x80) != 0
 		length := uint64(hdr[1] & 0x7F)
@@ -259,7 +268,7 @@ func (w *WSConn) ReadText(timeout time.Duration) (string, error) {
 			}
 			length = binary.BigEndian.Uint64(ext[:])
 		}
-		if length > 16<<20 {
+		if length > maxMessageBytes {
 			return "", errors.New("websocket frame exceeds 16 MiB limit")
 		}
 		var mask [4]byte
@@ -280,7 +289,28 @@ func (w *WSConn) ReadText(timeout time.Duration) (string, error) {
 
 		switch opcode {
 		case wsOpcodeText, wsOpcodeBin:
-			return string(payload), nil
+			if fin && !inFrag {
+				return string(payload), nil
+			}
+			inFrag = true
+			if len(msgBuf)+len(payload) > maxMessageBytes {
+				return "", errors.New("websocket fragmented message exceeds 16 MiB limit")
+			}
+			msgBuf = append(msgBuf, payload...)
+			if fin {
+				return string(msgBuf), nil
+			}
+		case wsOpcodeCont:
+			if !inFrag {
+				return "", errors.New("websocket unexpected continuation frame")
+			}
+			if len(msgBuf)+len(payload) > maxMessageBytes {
+				return "", errors.New("websocket fragmented message exceeds 16 MiB limit")
+			}
+			msgBuf = append(msgBuf, payload...)
+			if fin {
+				return string(msgBuf), nil
+			}
 		case wsOpcodePing:
 			if err := w.writeFrame(wsOpcodePong, payload); err != nil {
 				return "", err
