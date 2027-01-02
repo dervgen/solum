@@ -23,14 +23,14 @@ related_repos: [solum, all-overview, passport, foundary, castra, asset-vault, re
 
 ```text
   ┌─────────────────────────────────────────────────────────────────────┐
-  │                 solum/core (零外部依赖纯标准库锚点)                  │
-  │  netguard (SSRF) · redact · apierr · coord/v2.8 · uri (RFC 0169)    │
+  │                 solum/core (零外部依赖纯标准库锚点 · 36 包)           │
+  │  netguard · redact · errors · tenant · coord/v2.8 · vfs (RFC 0169)  │
   └──────────────┬────────────────────────┬─────────────────────────────┘
                  │                        │
      ┌───────────▼───────────┐ ┌──────────▼────────────────────────────┐
      │  纯 Go 专项域模块      │ │  框架与基础设施适配子模块 (按需引入)   │
-     │  hdr · pakvfs · pal   │ │  gin · grpcutil · pg · redis · otel   │
-     │  telemetry · rtc · mcp│ │  s3 · auth · auditpg                  │
+     │  hdr · pakvfs · pal   │ │  server · gin · grpcutil · pg · redis │
+     │  telemetry · rtc · mcp│ │  otel · sandbox · updater · testkit   │
      └───────────┬───────────┘ └──────────┬────────────────────────────┘
                  └────────────┬───────────┘
                               ▼
@@ -40,7 +40,7 @@ related_repos: [solum, all-overview, passport, foundary, castra, asset-vault, re
 
 - **设计核心权衡**：
   1. **CRP 细粒度多模块隔离**：`solum/core` 严格保持**零第三方依赖**，使 `graft-common`、`castra/fleetctl`、`orbis-core` 等零依赖模块可安全复用基础原语而不被传递依赖污染。
-  2. **跨仓全局约定单一实现源**：将 SSRF 防护（`core/netguard`）、结构化脱敏（`core/redact`）、结构化 API 错误信封（`core/apierr`）、坐标系 `v2.8` Go 校验与 `RFC 0169 ResourceURI v1` 下沉为全生态单一真值源（见 `PLAN-0435` 收敛路线）。
+  2. **跨仓全局约定单一实现源**：将 SSRF 防护（`core/netguard`）、多租户 HTTP 上下文（`core/tenant`）、结构化脱敏（`core/redact`）、结构化 API 错误信封（`core/errors`，含 `request_id` 与 `agent_fix_hint`）、坐标系 `v2.8` Go 校验（`core/coord`）与 `RFC 0169 ResourceURI v1`（`core/vfs`）下沉为全生态单一真值源（已在 `PLAN-0435` 收敛落地）。
   3. **开源纯净与跨平台零 CGO**：所有公开模块严禁包含内部私有域名、私网 IP 或业务服务契约，且支持 Linux/macOS/Windows 零 CGO 交叉编译。
 - **显式非职责边界（Non-Goals）**：严禁包含任何业务逻辑、具体业务数据库 Schema 或反向引用任意 Layer 1–4 业务仓；严禁引入 `import "C"`；严禁编写服务级 `Dockerfile`。
 
@@ -50,8 +50,9 @@ related_repos: [solum, all-overview, passport, foundary, castra, asset-vault, re
 
 | 核心概念 | 权威子模块 | 语义与跨仓契约 |
 |---|---|---|
-| **CRP 多模块边界** | 根 `go.work` + 16 个独立 `go.mod` | 每个子模块独立打 `<submod>/vX.Y.Z` Tag 发布至 `goproxy.dervgen.com`，严格禁止子模块间循环引用或 `core` 反向依赖重模块。 |
-| **统一 SSRF 拨号器 (`netguard`)** | `core/netguard` | Dial 时校验解析 IP，永久硬拦截回环、RFC1918、CGNAT、NAT64 与云元数据地址（`169.254.169.254`/`100.100.100.200`/`fd00:ec2::254`/`metadata.goog`）。 |
+| **CRP 多模块边界** | 16 个独立 `go.mod`（无提交根 `go.work`，经 `just test-workspace` 临时 `GOWORK` 联调） | 每个子模块独立打 `<submod>/vX.Y.Z` Tag 发布至 `goproxy.dervgen.com`，严格禁止子模块间循环引用、残留 `replace => ../` 或 `core` 反向依赖重模块。 |
+| **统一 SSRF 拨号器 (`netguard`)** | `core/netguard` | Dial 时校验解析 IP，永久硬拦截 `0.0.0.0/8`、回环、RFC1918、CGNAT、NAT64/Teredo/6to4 与云元数据地址（`169.254.169.254`/`100.100.100.200`/`fd00:ec2::254`/`metadata.goog`），支持显式 `PinnedLoopbackHostPorts` / `AllowLoopback` / `AllowRFC1918` / `StripAuthOnCrossHostRedirect`。 |
+| **统一多租户与错误契约** | `core/tenant` · `core/errors` · `gin` | `core/tenant` 规范 `X-Org-ID` / `X-Workspace-ID` / `X-User-ID`（只读兼容 `X-Tenant-ID`）；`core/errors` + `solum/gin` 自动附带 `request_id` 与 `agent_fix_hint`。 |
 | **统一脱敏引擎 (`redact`)** | `core/redact` | 零分配热路径脱敏 JWT、Bearer、API Key、DSN 与私钥（注：`graft-*` 家族在其上扩展 `graft-common/redact` 覆盖 6 大 Graft 凭据族）。 |
 | **遥测与高动态图像 (`telemetry` / `hdr`)** | `telemetry/` · `hdr/` | 收编原已归档 `traceboard` 的纯 Go 遥测收集器与 OpenEXR/HDR 诊断原语，零外部依赖直嵌 `render-farm` 等服务进程内。 |
 | **坐标与 URI 黄金对齐** | `core/` · `pakvfs/` | 与 Layer 0 `aether` 保持 `coordinate-system-standards v2.8` 及 `RFC 0169 ResourceURI v1` 黄金向量逐项一致。 |
@@ -62,7 +63,7 @@ related_repos: [solum, all-overview, passport, foundary, castra, asset-vault, re
 
 | 模块目录 | 依赖层级 | 职责与核心能力 |
 |---|:---:|---|
-| `core/` | 零三方依赖 | `netguard` SSRF 防护、`redact` 脱敏、`apierr` 错误模型、配置/时间/重试、坐标系与 URI 基础原语 |
+| `core/` | 零三方依赖 | `netguard` SSRF 防护、`tenant` 多租户头、`redact` 脱敏、`errors` 错误模型、`httpmw`/`health`/`coord`/`vfs` 等 36 包基础原语 |
 | `pal/` | 零三方依赖 | 跨平台原子文件落盘（`atomicfile`）、文件锁（`flock`）与进程/信号生命周期封装 |
 | `hdr/` & `pakvfs/` | 轻量纯 Go | 纯 Go HDR/EXR 解析与 `.flpk` 包只读 VFS 零拷贝读取器 |
 | `telemetry/` & `otel/` | 观测适配 | 进程内轻量遥测追踪与 OpenTelemetry / Prometheus 指标导出适配 |
@@ -77,7 +78,7 @@ related_repos: [solum, all-overview, passport, foundary, castra, asset-vault, re
 1. **Google Go 风格与热路径零分配 (`R-OPS-04`)**：全仓遵循 `go 1.27.4`、`golangci-lint` v2（含 `fieldalignment` 内存对齐）、`%w` 错误包装、显式 `context.Context` 传递与 `goleak.VerifyTestMain` 零协程泄漏。
 2. **Apache-2.0 开源洁净**：全仓源码、测试与注释严禁出现 `dervgen.com` 内部私有节点 IP、业务表名或明文密钥；禁止将 `replace => ../` 留在正式发版子模块 `go.mod` 中。
 3. **版本发布规范 (`R-OPS-02`)**：变更公开 API 后按 `PATCH+1` 为受影响子模块打 `<module>/vX.Y.Z` Tag 并验证 `goproxy.dervgen.com` `HTTP/2 200`。
-4. **已知跨仓待收敛项（`PLAN-0435`）**：全生态已有 7 个 Go 仓接入 `solum/core/netguard`，仍有 6 仓保留手写 SSRF（`GCC-01`）及多租户头/错误信封/日志脱敏碎片化（`GCC-02..05`），将在 `PLAN-0435` `PR-435-01` 中于本仓补齐 `core/tenant`、pinned-loopback `netguard` 与默认脱敏中间件。
+4. **全生态全局约定已收敛（`PLAN-0435` ✅）**：`core/v0.8.2`、`gin/v0.4.2` 与 `server/v0.5.2` 已完成 `core/netguard` 策略增强、零依赖 `core/tenant`、`core/errors` `request_id`/`agent_fix_hint` 与 `gin.TenantScope()` 落地，并由 `all-overview/scripts/audit_global_conventions.py` 机械守门防回流。
 5. **文档与审查联动**：工程细则见 [`docs/core-handbook.md`](docs/core-handbook.md)，PR 审查必须执行 [`.agents/skills/solum-review/SKILL.md`](.agents/skills/solum-review/SKILL.md)。
 
 ```bash

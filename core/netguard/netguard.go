@@ -37,6 +37,7 @@ var ipv4CompatPrefix = netip.MustParsePrefix("::/96")
 // (cloud metadata endpoints including Alibaba 100.100.100.200 & AWS IMDSv2, link-local,
 // NAT64, IPv4-translated SIIT, 6to4, and Teredo transition ranges).
 var alwaysBlockedCIDRs = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),          // RFC 1122 "this network" / unspecified block
 	netip.MustParsePrefix("169.254.0.0/16"),     // RFC 3927 IPv4 link-local & cloud metadata
 	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud instance metadata
 	netip.MustParsePrefix("64:ff9b::/96"),       // RFC 6052 NAT64 well-known prefix

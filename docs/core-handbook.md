@@ -20,7 +20,7 @@ related_repos: [solum, all-overview, aether, passport, foundary, castra, asset-v
 
 | 模块分层 | 16 个独立 Go 子模块（各自独立 `go.mod`，无根 `go.mod`） | 核心职责与依赖边界 |
 |---|---|---|
-| **零外部依赖纯标准库核 (3)** | `core` · `hdr` · `telemetry` | `core`（35 包：`authcontract`/`coord`/`envelope`/`leasefsm`/`netguard`/`redact`/`runtimeguard`/`uuidv7`/`vfs`/`worktree` 等，0 外依）；`hdr`（纯 Go EXR v2/PNG/AgX/ACES/SSIM/FLIP/64 MiB 租户隔离 `FrameCache`，0 外依）；`telemetry`（OTLP/HTTP JSON/LTTB/SSE/JSONL WAL，0 外依）。 |
+| **零外部依赖纯标准库核 (3)** | `core` · `hdr` · `telemetry` | `core`（36 包：`authcontract`/`coord`/`envelope`/`errors`/`health`/`httpmw`/`leasefsm`/`netguard`/`redact`/`runtimeguard`/`tenant`/`uuidv7`/`vfs`/`worktree` 等，0 外依）；`hdr`（纯 Go EXR v2/PNG/AgX/ACES/SSIM/FLIP/64 MiB 租户隔离 `FrameCache`，0 外依）；`telemetry`（OTLP/HTTP JSON/LTTB/SSE/JSONL WAL，0 外依）。 |
 | **极简系统与测试层 (4)** | `updater` · `pal` · `sandbox` · `testkit` | `updater`（Ed25519+SHA-256 原子升级与防回滚，仅依赖 `solum/core`）；`pal`（CoW/IPC/进程组/硬件探针）；`sandbox`（Linux `bwrap` + SSRF 过滤 UDS 代理）；`testkit`（临时 OIDC/JWKS、Toxiproxy Chaos DSL、合约断言）。 |
 | **服务端与协议层 (4)** | `server` · `mcp` · `otel` · `grpcutil` | `server`（纯 `net/http`：`authmw`/`config`/`httpserver`/`oidcsso`/`m2m`/`log`，零 Gin/PG/Redis/gRPC）；`mcp`（Streamable HTTP `2024-11-05..2026-01-26` + `stdio` + OAuth 2.1 RFC 9728 + `CompositeDispatcher`）；`otel`（OTLP gRPC 遥测，零 Gin）；`grpcutil`（gRPC 拦截器）。 |
 | **存储与专有适配器层 (5)** | `pg` · `redis` · `gin` · `pakvfs` · `rtc` | `pg`（`pgx/v5` + 咨询锁迁移 + `auditpg`/`eventsource`）；`redis`（`go-redis/v9` 限流/吊销/OIDC State）；`gin`（薄 Gin 适配器）；`pakvfs`（zstd/lz4 `.pak` VFS）；`rtc`（`pion/webrtc/v4`）。 |
@@ -47,7 +47,7 @@ related_repos: [solum, all-overview, aether, passport, foundary, castra, asset-v
 ## 3. 隐含约定 (Implicit Conventions & Gotchas)
 
 1. **零 `replace` 跨模块联调机制 (`just test-workspace`)**：因为仓内不提交 `go.work` 且 `go.mod` 禁写 `replace`，本地跨模块联动测试必须经 `just test-workspace` 在 `mktemp` 动态合成临时 `GOWORK`（`trap` 自动清理），严禁手动把 `replace` 提交入库。
-2. **子模块独立 SemVer Tag 发版**：16 个模块独立打 Tag（如 `core/v0.8.1`、`server/v0.5.1`、`mcp/v0.4.1`）；改 `core` 后必须先发 `core/vX.Y.Z` 并确认 `goproxy.dervgen.com` 返回 `HTTP 200`，再升级依赖 `core` 的其余 `solum` 子模块与下游 17 个 Go 消费仓。
+2. **子模块独立 SemVer Tag 发版**：16 个模块独立打 Tag（如 `core/v0.8.2`、`server/v0.5.2`、`gin/v0.4.2`、`mcp/v0.4.2`）；改 `core` 后必须先发 `core/vX.Y.Z` 并确认 `goproxy.dervgen.com` 返回 `HTTP 200`，再升级依赖 `core` 的其余 10 个内部 `solum` 子模块（严守 `SOLUM_INTERNAL_CORE_DRIFT` 零漂移）与下游 Go 消费仓。
 3. **`hdr` `FrameCache` 租户隔离顺序**：64 MiB LRU 缓存必须在命中缓存返回**之前**执行 `Authorizer` / `ScopeResolver` 鉴权，防止跨租户缓存旁路泄漏。
 4. **`misspell` 白名单特例**：`.golangci.yml` 显式忽略 `foundary` 拼写（DervGen 服务专名），切勿误删该忽略规则导致下游模板误报。
 5. **纯 Go 与 `-race` 构建双轨**：`go test -race` 需要 `CC=clang CGO_ENABLED=1`，而 `golangci-lint` 与日常分发编译固定 `CGO_ENABLED=0`（保障全平台零 CGO 静态产物）。
