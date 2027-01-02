@@ -289,6 +289,9 @@ func RecordPendingStartup(stateDir, targetPath string, now time.Time) (bool, Upd
 	if strings.TrimSpace(stateDir) == "" {
 		return false, UpdateState{}, nil
 	}
+	if _, statErr := os.Stat(stateDir); errors.Is(statErr, os.ErrNotExist) {
+		return false, UpdateState{}, nil
+	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -308,12 +311,16 @@ func RecordPendingStartup(stateDir, targetPath string, now time.Time) (bool, Upd
 	st.CrashCount++
 	expired := !st.VerifyDeadline.IsZero() && now.After(st.VerifyDeadline)
 	if st.CrashCount >= maxVerifyCrashCount || expired {
-		if st.BackupPath != "" && strings.TrimSpace(targetPath) != "" {
-			if rbErr := RollbackFromBackup(st.BackupPath, targetPath); rbErr != nil {
-				st.LastError = rbErr.Error()
-				saveErr := SaveUpdateState(stateDir, st)
-				return false, st, fmt.Errorf("updater: pending verification rollback failed: %w", errors.Join(rbErr, saveErr))
-			}
+		if st.BackupPath == "" || strings.TrimSpace(targetPath) == "" {
+			rbErr := errors.New("updater: cannot roll back without backup path and target path")
+			st.LastError = rbErr.Error()
+			saveErr := SaveUpdateState(stateDir, st)
+			return false, st, errors.Join(rbErr, saveErr)
+		}
+		if rbErr := RollbackFromBackup(st.BackupPath, targetPath); rbErr != nil {
+			st.LastError = rbErr.Error()
+			saveErr := SaveUpdateState(stateDir, st)
+			return false, st, fmt.Errorf("updater: pending verification rollback failed: %w", errors.Join(rbErr, saveErr))
 		}
 		st.RecordFailedVersion(st.ToVersion)
 		st.Phase = stateRolledBack
@@ -342,6 +349,9 @@ func ConfirmPendingVerification(stateDir string, now time.Time) (UpdateState, er
 	if strings.TrimSpace(stateDir) == "" {
 		return UpdateState{}, nil
 	}
+	if _, statErr := os.Stat(stateDir); errors.Is(statErr, os.ErrNotExist) {
+		return UpdateState{}, nil
+	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -361,6 +371,7 @@ func ConfirmPendingVerification(stateDir string, now time.Time) (UpdateState, er
 	if !st.StartedAt.IsZero() && now.Sub(st.StartedAt) < updateStabilityDuration {
 		return st, nil
 	}
+	st.LastError = ""
 	if st.BackupPath != "" {
 		if rmErr := os.Remove(st.BackupPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 			st.LastError = rmErr.Error()
@@ -371,7 +382,6 @@ func ConfirmPendingVerification(stateDir string, now time.Time) (UpdateState, er
 	st.LastGoodVersion = st.ToVersion
 	st.BackupPath = ""
 	st.CrashCount = 0
-	st.LastError = ""
 	if saveErr := SaveUpdateState(stateDir, st); saveErr != nil {
 		return st, saveErr
 	}

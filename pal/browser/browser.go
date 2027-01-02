@@ -4,6 +4,7 @@ package browser
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os/exec"
 	"runtime"
@@ -13,9 +14,9 @@ import (
 )
 
 // ValidateBrowserURL verifies that rawURL is a safe HTTPS origin (or loopback HTTP)
-// without userinfo, fragments, whitespace, quotes, percent-expansion, or control
-// characters before handing it to an OS browser.
-// Query strings (such as ?code=XXXX-XXXX) are preserved.
+// without userinfo, fragments, whitespace, quotes, or control characters before
+// handing it to an OS browser.
+// Query strings (including RFC 3986 percent-encoded OAuth/OIDC parameters) are preserved.
 func ValidateBrowserURL(rawURL string) (string, error) {
 	for i := range len(rawURL) {
 		ch := rawURL[i]
@@ -27,8 +28,8 @@ func ValidateBrowserURL(rawURL string) (string, error) {
 	if trimmed == "" {
 		return "", errors.New("pal/browser: browser URL is required")
 	}
-	if strings.ContainsAny(trimmed, " \t\"'`%") {
-		return "", errors.New("pal/browser: browser URL must not contain whitespace, quotes, or percent characters")
+	if strings.ContainsAny(trimmed, " \t\"'`") {
+		return "", errors.New("pal/browser: browser URL must not contain whitespace or quote characters")
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || u.Host == "" {
@@ -65,10 +66,12 @@ func OpenBrowser(rawURL string) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("pal/browser: open browser: %w", err)
 	}
-	if cmd.Process != nil {
-		if relErr := cmd.Process.Release(); relErr != nil {
-			return fmt.Errorf("pal/browser: release browser process: %w", relErr)
+	// Reap the launcher process asynchronously so Unix systems do not accumulate
+	// <defunct> zombie processes (os.Process.Release does not call waitpid).
+	go func() {
+		if wErr := cmd.Wait(); wErr != nil {
+			slog.Debug("pal/browser: helper process exited with error", "error", wErr)
 		}
-	}
+	}()
 	return nil
 }

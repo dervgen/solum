@@ -353,13 +353,32 @@ func NewSessionStoreWithOptions(ttl time.Duration, maxSessions int, clock func()
 }
 
 // SetOnEvict registers a callback invoked (outside locks) whenever a session is evicted due
-// to TTL expiration or capacity pressure.
+// to TTL expiration or capacity pressure, replacing any previously registered callback.
 func (s *SessionStore) SetOnEvict(fn func(tenantSub, sessionID string)) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	s.onEvict = fn
+	s.mu.Unlock()
+}
+
+// AddOnEvict chains fn with any existing eviction callback so callers sharing a
+// SessionStore do not clobber each other's cleanup hooks.
+func (s *SessionStore) AddOnEvict(fn func(tenantSub, sessionID string)) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.mu.Lock()
+	prev := s.onEvict
+	if prev == nil {
+		s.onEvict = fn
+	} else {
+		s.onEvict = func(tenantSub, sessionID string) {
+			prev(tenantSub, sessionID)
+			fn(tenantSub, sessionID)
+		}
+	}
 	s.mu.Unlock()
 }
 
@@ -628,6 +647,9 @@ func (j *JobStore) SetRetention(ttl time.Duration, maxJobs int) {
 	}
 	if maxJobs > 0 {
 		j.maxJobs = maxJobs
+		if j.maxPerTenant > maxJobs {
+			j.maxPerTenant = maxJobs
+		}
 	}
 	j.mu.Unlock()
 }

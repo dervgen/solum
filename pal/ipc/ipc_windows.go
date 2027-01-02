@@ -65,22 +65,25 @@ func createManualResetEvent() (syscall.Handle, error) {
 func waitOverlapped(h syscall.Handle, ol *syscall.Overlapped, deadlineAtom *atomic.Int64) (uint32, error) {
 	const pollSliceMS = 100
 	for {
-		deadline := loadDeadline(deadlineAtom)
-		timeoutMS := uint32(pollSliceMS)
-		if !deadline.IsZero() {
-			rem := time.Until(deadline)
-			if rem <= 0 {
-				_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(ol)))
-				var n uint32
-				_, _, _ = procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(ol)), uintptr(unsafe.Pointer(&n)), 1)
-				return 0, os.ErrDeadlineExceeded
-			}
-			ms := rem.Milliseconds()
-			if ms == 0 {
-				ms = 1
-			}
-			if ms < pollSliceMS {
-				timeoutMS = uint32(ms)
+		timeoutMS := uint32(waitInfinite)
+		if deadlineAtom != nil {
+			timeoutMS = pollSliceMS
+			deadline := loadDeadline(deadlineAtom)
+			if !deadline.IsZero() {
+				rem := time.Until(deadline)
+				if rem <= 0 {
+					_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(ol)))
+					var n uint32
+					_, _, _ = procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(ol)), uintptr(unsafe.Pointer(&n)), 1)
+					return 0, os.ErrDeadlineExceeded
+				}
+				ms := rem.Milliseconds()
+				if ms == 0 {
+					ms = 1
+				}
+				if ms < pollSliceMS {
+					timeoutMS = uint32(ms)
+				}
 			}
 		}
 		ev, waitErr := syscall.WaitForSingleObject(ol.HEvent, timeoutMS)

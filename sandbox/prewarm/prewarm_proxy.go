@@ -67,6 +67,7 @@ type SSRFProxy struct {
 	sockPath           string
 	blockedCount       atomic.Int64
 	allowedCount       atomic.Int64
+	tunnelWg           sync.WaitGroup
 	connMu             sync.Mutex
 	closeOnce          sync.Once
 	skipHostValidation bool
@@ -187,6 +188,7 @@ func (p *SSRFProxy) shutdownInternal() error {
 		_ = os.Remove(p.sockPath)
 	})
 	<-p.serveDone
+	p.tunnelWg.Wait()
 	return err
 }
 
@@ -271,26 +273,26 @@ func (p *SSRFProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		closeQuiet(upConn)
 		return
 	}
-	p.allowedCount.Add(1)
-	if _, wErr := bufRW.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); wErr != nil {
+	if !p.registerTunnel(clientConn, upConn) {
 		closeQuiet(upConn)
 		closeQuiet(clientConn)
 		return
 	}
-	if fErr := bufRW.Flush(); fErr != nil {
-		closeQuiet(upConn)
-		closeQuiet(clientConn)
-		return
-	}
-
-	p.trackConn(clientConn)
-	p.trackConn(upConn)
 	defer func() {
 		p.untrackConn(clientConn)
 		p.untrackConn(upConn)
 		closeQuiet(upConn)
 		closeQuiet(clientConn)
+		p.tunnelWg.Done()
 	}()
+
+	p.allowedCount.Add(1)
+	if _, wErr := bufRW.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); wErr != nil {
+		return
+	}
+	if fErr := bufRW.Flush(); fErr != nil {
+		return
+	}
 
 	type closeWriter interface {
 		CloseWrite() error
@@ -318,20 +320,22 @@ func (p *SSRFProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 }
 
-func (p *SSRFProxy) trackConn(c net.Conn) {
-	if c == nil {
-		return
-	}
+func (p *SSRFProxy) registerTunnel(clientConn, upConn net.Conn) bool {
 	p.connMu.Lock()
+	defer p.connMu.Unlock()
 	select {
 	case <-p.closedCh:
-		p.connMu.Unlock()
-		closeQuiet(c)
-		return
+		return false
 	default:
-		p.activeConns[c] = struct{}{}
+		if clientConn != nil {
+			p.activeConns[clientConn] = struct{}{}
+		}
+		if upConn != nil {
+			p.activeConns[upConn] = struct{}{}
+		}
+		p.tunnelWg.Add(1)
+		return true
 	}
-	p.connMu.Unlock()
 }
 
 func (p *SSRFProxy) untrackConn(c net.Conn) {

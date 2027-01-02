@@ -26,9 +26,9 @@ type UpstreamBackend struct {
 	Caller UpstreamCaller
 	// TokenExchanger optionally obtains an audience-scoped Bearer token for this upstream.
 	TokenExchanger TokenExchanger
-	// Name is a stable unique identifier (e.g. "forgekit", "asset-vault").
+	// Name is a stable unique identifier (e.g. "service-a", "service-b").
 	Name string
-	// ToolPrefix namespaces upstream tool names (e.g. "forgekit." -> "forgekit.forge_inspect_document").
+	// ToolPrefix namespaces upstream tool names (e.g. "svc." -> "svc.inspect_document").
 	// When empty, upstream tool names are exposed verbatim if they do not collide with local tools.
 	ToolPrefix string
 	// MaxTools caps how many tools this upstream may contribute (0 = unlimited).
@@ -219,10 +219,11 @@ func (cd *CompositeDispatcher) handleToolsCall(ctx context.Context, call CallCon
 
 	route, ok := cd.resolveRoute(call.Principal.Subject, toolName)
 	if !ok {
-		// Prefix match fallback before tools/list warmup; when an upstream enforces MaxTools,
-		// warm up the bounded catalog first so prefix routing cannot bypass MaxTools limits.
+		// Prefix match fallback before tools/list warmup; when either the upstream or
+		// the composite dispatcher enforces MaxTools, warm up the bounded catalog first
+		// so prefix routing cannot bypass MaxTools limits.
 		if prefixRoute, pOK := cd.resolveByPrefix(toolName); pOK {
-			if prefixRoute.backend.MaxTools > 0 {
+			if prefixRoute.backend.MaxTools > 0 || cd.maxTools > 0 {
 				_, _ = cd.handleToolsList(ctx, call, RPCRequest{Method: methodToolsList})
 				route, ok = cd.resolveRoute(call.Principal.Subject, toolName)
 			} else {

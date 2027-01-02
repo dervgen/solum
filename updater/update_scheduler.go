@@ -270,6 +270,13 @@ func jitterInterval(base time.Duration) time.Duration {
 
 // Run executes the background auto-update loop until ctx is canceled.
 func (u *UpdateScheduler) Run(ctx context.Context) {
+	if u.cfg.StateDir != "" {
+		if targetPath, err := ResolveUpdateTargetPath(u.cfg.Executable); err == nil {
+			if _, st, recErr := RecordPendingStartup(u.cfg.StateDir, targetPath, u.now()); recErr == nil && st.Phase != "" {
+				u.SyncFromState(st)
+			}
+		}
+	}
 	lo, hi := u.cfg.StartupJitterMin, u.cfg.StartupJitterMax
 	if lo == 0 && hi == 0 {
 		lo, hi = defaultUpdateStartupJitterMin, defaultUpdateStartupJitterMax
@@ -401,8 +408,22 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 		return UpdateResult{}, fmt.Errorf("updater: load state: %w", loadErr)
 	}
 	if st.Phase == statePendingVerify {
+		shouldConfirm := !st.StartedAt.IsZero() && u.now().Sub(st.StartedAt) >= updateStabilityDuration
 		u.stateMu.Unlock()
-		return UpdateResult{Track: autoCfg.Track, CurrentVersion: u.cfg.Version, Mode: mode, Status: statePendingVerify, LatestVersion: st.ToVersion}, nil
+		if !shouldConfirm {
+			return UpdateResult{Track: autoCfg.Track, CurrentVersion: u.cfg.Version, Mode: mode, Status: statePendingVerify, LatestVersion: st.ToVersion}, nil
+		}
+		confirmed, cErr := ConfirmPendingVerification(u.cfg.StateDir, u.now())
+		if cErr != nil {
+			u.updateStatus(func(s *UpdateStatusSnapshot) {
+				s.State = stateError
+				s.LastError = cErr.Error()
+			})
+			return UpdateResult{}, cErr
+		}
+		u.SyncFromState(confirmed)
+		u.stateMu.Lock()
+		st = confirmed
 	}
 	installID, genID := EnsureInstallID(&st, u.cfg.AgentID)
 	if genID {
@@ -599,14 +620,6 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 	if latest, lErr := LoadUpdateState(u.cfg.StateDir); lErr == nil {
 		st = latest
 	}
-	if res.ManifestSeq > 0 {
-		if st.LastSeqByTrack == nil {
-			st.LastSeqByTrack = make(map[string]uint64)
-		}
-		if res.ManifestSeq > st.LastSeqByTrack[autoCfg.Track] {
-			st.LastSeqByTrack[autoCfg.Track] = res.ManifestSeq
-		}
-	}
 	st.Phase = statePendingVerify
 	st.FromVersion = u.cfg.Version
 	st.ToVersion = res.LatestVersion
@@ -626,7 +639,8 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 
 	backupPath, err := InstallStagedBinary(res.StagedPath, targetPath, false, true)
 	if err != nil {
-		// If backupPath is empty, targetPath was NOT replaced; clear pending_verify safely.
+		// If backupPath is empty, targetPath was NOT replaced; clear pending_verify safely
+		// without advancing LastSeqByTrack so the failed manifest sequence can be retried.
 		// Otherwise os.Rename succeeded and only SyncDir failed: preserve pending_verify rollback metadata.
 		u.stateMu.Lock()
 		if backupPath == "" {
@@ -636,6 +650,14 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 		} else {
 			res.StagedPath = "" // consumed by rename
 			st.BackupPath = backupPath
+			if res.ManifestSeq > 0 {
+				if st.LastSeqByTrack == nil {
+					st.LastSeqByTrack = make(map[string]uint64)
+				}
+				if res.ManifestSeq > st.LastSeqByTrack[autoCfg.Track] {
+					st.LastSeqByTrack[autoCfg.Track] = res.ManifestSeq
+				}
+			}
 		}
 		st.LastError = err.Error()
 		saveStateBestEffort(u.cfg.StateDir, st)
@@ -650,12 +672,20 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 		return res, err
 	}
 	res.StagedPath = "" // consumed by rename
-	if backupPath != "" {
-		u.stateMu.Lock()
-		st.BackupPath = backupPath
-		saveStateBestEffort(u.cfg.StateDir, st)
-		u.stateMu.Unlock()
+	u.stateMu.Lock()
+	if res.ManifestSeq > 0 {
+		if st.LastSeqByTrack == nil {
+			st.LastSeqByTrack = make(map[string]uint64)
+		}
+		if res.ManifestSeq > st.LastSeqByTrack[autoCfg.Track] {
+			st.LastSeqByTrack[autoCfg.Track] = res.ManifestSeq
+		}
 	}
+	if backupPath != "" {
+		st.BackupPath = backupPath
+	}
+	saveStateBestEffort(u.cfg.StateDir, st)
+	u.stateMu.Unlock()
 	res.BackupPath = backupPath
 
 	if u.cfg.Logger != nil {
