@@ -8,7 +8,7 @@ test:
   for m in core server pg redis otel gin rtc pakvfs grpcutil pal sandbox updater mcp testkit hdr telemetry; do \
     if [ -f "$m/go.mod" ]; then \
       echo "==> go test -race ($m)"; \
-      (cd "$m" && CGO_ENABLED=1 go test -race ./...); \
+      (cd "$m" && GOTOOLCHAIN=local CGO_ENABLED=1 go test -race ./...); \
     fi; \
   done
 
@@ -17,17 +17,20 @@ lint:
   for m in core server pg redis otel gin rtc pakvfs grpcutil pal sandbox updater mcp testkit hdr telemetry; do \
     if [ -f "$m/go.mod" ]; then \
       echo "==> golangci-lint ($m)"; \
-      (cd "$m" && CGO_ENABLED=0 golangci-lint run --config=../.golangci.yml --allow-parallel-runners ./...); \
+      (cd "$m" && GOTOOLCHAIN=local CGO_ENABLED=0 golangci-lint run --config=../.golangci.yml --allow-parallel-runners ./...); \
     fi; \
   done
 
+# Standard cross-repo Go verification gate (gofmt + race tests + lint)
+check-go: fmt-check test lint
+
 # Run race tests for a single Go module
 test-mod mod:
-  (cd "{{mod}}" && CGO_ENABLED=1 go test -race ./...)
+  (cd "{{mod}}" && GOTOOLCHAIN=local CGO_ENABLED=1 go test -race ./...)
 
 # Run golangci-lint for a single Go module
 lint-mod mod:
-  (cd "{{mod}}" && CGO_ENABLED=0 golangci-lint run --config=../.golangci.yml --allow-parallel-runners ./...)
+  (cd "{{mod}}" && GOTOOLCHAIN=local CGO_ENABLED=0 golangci-lint run --config=../.golangci.yml --allow-parallel-runners ./...)
 
 # Run race tests across all 16 Go modules using a temporary GOWORK workspace
 test-workspace:
