@@ -440,7 +440,7 @@ func (r *Redactor) redactAnyDepth(v any, depth int) any {
 	case []any:
 		out := make([]any, len(val))
 		for i, item := range val {
-			out[i] = r.RedactAny(item)
+			out[i] = r.redactAnyDepth(item, depth+1)
 		}
 		return out
 	case []map[string]any:
@@ -454,7 +454,7 @@ func (r *Redactor) redactAnyDepth(v any, depth int) any {
 				if IsSensitiveKey(k) {
 					cp[k] = redactedMarker
 				} else {
-					cp[k] = r.RedactAny(item)
+					cp[k] = r.redactAnyDepth(item, depth+1)
 				}
 			}
 			out[i] = cp

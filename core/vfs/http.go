@@ -56,7 +56,7 @@ func newDefaultStreamingHTTPClient() *http.Client {
 		KeepAlive: 30 * time.Second,
 	}, policy)
 	return &http.Client{
-		Transport:     tr,
+		Transport:     netguard.WrapTransport(tr, policy),
 		CheckRedirect: netguard.CheckRedirect(policy),
 	}
 }

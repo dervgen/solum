@@ -579,26 +579,90 @@ func CheckRedirect(policy Policy) func(req *http.Request, via []*http.Request) e
 				}
 			}
 		}
-		if len(via) > 0 && via[len(via)-1] != nil && via[len(via)-1].URL != nil {
-			prev := via[len(via)-1].URL
-			if policy.StripAuthOnCrossHostRedirect && !strings.EqualFold(prev.Host, req.URL.Host) {
-				req.Header.Del("Authorization")
-				req.Header.Del("Proxy-Authorization")
-				req.Header.Del("Cookie")
-				req.Header.Del("X-Api-Key")
+		if len(via) > 0 {
+			if policy.StripAuthOnCrossHostRedirect {
+				crossHost := false
+				for _, hop := range via {
+					if hop != nil && hop.URL != nil && !strings.EqualFold(hop.URL.Host, req.URL.Host) {
+						crossHost = true
+						break
+					}
+				}
+				if crossHost {
+					req.Header.Del("Authorization")
+					req.Header.Del("Proxy-Authorization")
+					req.Header.Del("Cookie")
+					req.Header.Del("X-Api-Key")
+				}
 			}
 			if policy.BlockExternalToInternalRedirect {
-				prevStrict := ValidateURL(prev.String(), Policy{}) == nil
-				nextStrict := ValidateURL(req.URL.String(), Policy{}) == nil
-				if prevStrict && !nextStrict {
-					return fmt.Errorf("%w: external-to-internal redirect pivot to %q is forbidden", ErrBlocked, RedactURL(req.URL.String()))
+				anyExternal := false
+				for _, hop := range via {
+					if hop != nil && hop.URL != nil && ValidateURL(hop.URL.String(), Policy{}) == nil {
+						anyExternal = true
+						break
+					}
 				}
-				if prevStrict || hasExternalRedirectOrigin(req.Context()) {
+				if anyExternal {
+					if ValidateURL(req.URL.String(), Policy{}) != nil {
+						return fmt.Errorf("%w: external-to-internal redirect pivot to %q is forbidden", ErrBlocked, RedactURL(req.URL.String()))
+					}
 					*req = *req.WithContext(withExternalRedirectOrigin(req.Context()))
 				}
 			}
 		}
 		return nil
+	}
+}
+
+type externalRedirectRoundTripper struct {
+	primary *http.Transport
+	strict  *http.Transport
+}
+
+func (rt *externalRedirectRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req != nil && hasExternalRedirectOrigin(req.Context()) && rt.strict != nil {
+		return rt.strict.RoundTrip(req)
+	}
+	return rt.primary.RoundTrip(req)
+}
+
+// CloseIdleConnections closes idle connections on both the primary and strict transports.
+func (rt *externalRedirectRoundTripper) CloseIdleConnections() {
+	if rt.primary != nil {
+		rt.primary.CloseIdleConnections()
+	}
+	if rt.strict != nil {
+		rt.strict.CloseIdleConnections()
+	}
+}
+
+// WrapTransport isolates keep-alive connection pools for external->internal redirect hops
+// when policy.BlockExternalToInternalRedirect is enabled alongside relaxed private/loopback rules,
+// preventing an external redirect from reusing a pre-warmed internal keep-alive connection.
+func WrapTransport(base *http.Transport, policy Policy) http.RoundTripper {
+	return wrapTransportWithLookup(base, policy, nil)
+}
+
+func wrapTransportWithLookup(base *http.Transport, policy Policy, lookup LookupFunc) http.RoundTripper {
+	if base == nil || !policy.BlockExternalToInternalRedirect {
+		return base
+	}
+	if !policy.AllowPrivate && !policy.AllowLoopback &&
+		len(policy.AllowCIDRs) == 0 && len(policy.AllowEndpoints) == 0 &&
+		len(policy.PinnedLoopbackHostPorts) == 0 {
+		return base
+	}
+	strict := base.Clone()
+	strict.Proxy = nil
+	strict.DialContext = SafeDialContextWithLookup(nil, Policy{
+		MaxRedirects:                    policy.MaxRedirects,
+		BlockExternalToInternalRedirect: true,
+		StripAuthOnCrossHostRedirect:    policy.StripAuthOnCrossHostRedirect,
+	}, lookup)
+	return &externalRedirectRoundTripper{
+		primary: base,
+		strict:  strict,
 	}
 }
 
@@ -629,7 +693,7 @@ func NewSafeHTTPClient(timeout time.Duration, policies ...Policy) *http.Client {
 	}
 	return &http.Client{
 		Timeout:       timeout,
-		Transport:     tr,
+		Transport:     WrapTransport(tr, policy),
 		CheckRedirect: checkRedirect,
 	}
 }

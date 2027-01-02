@@ -13,10 +13,10 @@ var (
 	getDiskFreeSpaceExW = kernel32DLL.NewProc("GetDiskFreeSpaceExW")
 )
 
-func availableBytes(path string) (uint64, error) {
+func capacityBytes(path string) (avail, total uint64, err error) {
 	p, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	var freeAvail, totalBytes, totalFree uint64
 	r1, _, callErr := getDiskFreeSpaceExW.Call(
@@ -27,9 +27,9 @@ func availableBytes(path string) (uint64, error) {
 	)
 	if r1 == 0 {
 		if callErr != nil && !errors.Is(callErr, syscall.Errno(0)) {
-			return 0, callErr
+			return 0, 0, callErr
 		}
-		return 0, syscall.EINVAL
+		return 0, 0, syscall.EINVAL
 	}
-	return freeAvail, nil
+	return freeAvail, totalBytes, nil
 }
