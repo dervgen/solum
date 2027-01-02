@@ -16,6 +16,12 @@ import (
 	coreprocgroup "github.com/dervgen/solum/core/procgroup"
 )
 
+// SetProcessGroup places cmd in its own process group so KillProcessGroup can
+// terminate the entire child process tree. Existing cmd.SysProcAttr fields are preserved.
+func SetProcessGroup(cmd *exec.Cmd) {
+	coreprocgroup.SetProcessGroup(cmd)
+}
+
 // KillProcessGroup terminates cmd and all processes in its process group.
 func KillProcessGroup(cmd *exec.Cmd) {
 	if err := coreprocgroup.KillProcessGroup(cmd); err != nil && !errors.Is(err, os.ErrProcessDone) {

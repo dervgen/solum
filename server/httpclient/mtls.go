@@ -591,7 +591,7 @@ func CloneHTTPClientWithTLS(base *http.Client, tlsCfg *tls.Config) *http.Client 
 	return out
 }
 
-// WithBearerToken attaches a Passport JWT or OAuth2 bearer token to a request.
+// WithBearerToken attaches an OIDC JWT or OAuth2 bearer token to a request.
 func WithBearerToken(token string) RequestOption {
 	return WithHeader("Authorization", "Bearer "+strings.TrimSpace(token))
 }

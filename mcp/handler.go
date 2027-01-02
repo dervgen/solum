@@ -203,9 +203,6 @@ func NewHandler(cfg Config) *Handler {
 	if sessions == nil {
 		sessions = NewSessionStoreWithOptions(DefaultSessionTTL, DefaultMaxSessions, clock)
 	}
-	if cfg.OnSessionClose != nil {
-		sessions.SetOnEvict(cfg.OnSessionClose)
-	}
 	jobs := cfg.Jobs
 	if jobs == nil {
 		jobs = NewJobStoreWithOptions(DefaultJobTTL, DefaultMaxJobs, clock)
@@ -281,7 +278,7 @@ func NewHandler(cfg Config) *Handler {
 		sseSubs:               make(map[uint64]*sseSubscriber),
 	}
 	userOnClose := cfg.OnSessionClose
-	sessions.SetOnEvict(func(tenantSub, sessionID string) {
+	sessions.AddOnEvict(func(tenantSub, sessionID string) {
 		h.closeSessionSSE(tenantSub, sessionID)
 		if userOnClose != nil {
 			userOnClose(tenantSub, sessionID)
@@ -496,6 +493,18 @@ func (h *Handler) handleGetSSE(w http.ResponseWriter, r *http.Request, principal
 		delete(h.sseSubs, subID)
 		h.sseMu.Unlock()
 	}()
+
+	// Re-verify session existence after registering sub to close the TOCTOU window
+	// where DELETE /mcp or TTL eviction ran closeSessionSSE prior to insertion.
+	if _, err := h.sessions.Resolve(sessionID, principal.Subject); err != nil {
+		sub.close()
+		status := http.StatusNotFound
+		if errors.Is(err, ErrSessionCrossTenant) {
+			status = http.StatusForbidden
+		}
+		writeJSON(w, status, map[string]string{fieldError: err.Error()})
+		return
+	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")

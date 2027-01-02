@@ -42,14 +42,16 @@ func MiddlewareHTTP(serviceName string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tracer := otel.Tracer(serviceName)
 		ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
-		spanName := r.Method + " " + r.URL.Path
-		if r.Pattern != "" {
-			spanName = r.Pattern
+		route := r.Pattern
+		if route == "" {
+			route = "_unmatched"
 		}
+		spanName := r.Method + " " + route
 		ctx, span := tracer.Start(ctx, spanName,
 			trace.WithSpanKind(trace.SpanKindServer),
 			trace.WithAttributes(
 				attribute.String("http.request.method", r.Method),
+				attribute.String("http.route", route),
 				attribute.String("url.path", r.URL.Path),
 			),
 		)

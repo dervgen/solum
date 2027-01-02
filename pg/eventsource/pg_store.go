@@ -104,11 +104,15 @@ func (s *PgStore) AppendTx(ctx context.Context, tx pgx.Tx, expectedVersion int64
 		}
 		if allHaveKey && len(keys) > 0 {
 			var existing int
-			if qErr := tx.QueryRow(ctx,
+			qErr := tx.QueryRow(ctx,
 				`SELECT COUNT(DISTINCT idempotency_key) FROM event_log
 				 WHERE stream_type = $1 AND stream_id = $2 AND idempotency_key = ANY($3)`,
 				streamType, streamID, keys,
-			).Scan(&existing); qErr == nil && existing == len(keys) {
+			).Scan(&existing)
+			if qErr != nil {
+				return fmt.Errorf("eventsource: check idempotency keys: %w", qErr)
+			}
+			if existing == len(keys) {
 				return nil
 			}
 		}

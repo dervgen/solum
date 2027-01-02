@@ -3,6 +3,6 @@ module github.com/dervgen/solum/pal
 go 1.27.4
 
 require (
-	github.com/dervgen/solum/core v0.8.3
+	github.com/dervgen/solum/core v0.8.4
 	go.uber.org/goleak v1.3.0
 )

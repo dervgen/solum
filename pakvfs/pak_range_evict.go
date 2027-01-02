@@ -235,12 +235,13 @@ func (c *PakRangeCache) writeCachedFile(subDir, name string, data []byte) error 
 	if chmodErr := os.Chmod(tmpAbs, 0o600); chmodErr != nil {
 		return fmt.Errorf("pak cache chmod temp: %w", chmodErr)
 	}
+
+	c.mu.Lock()
 	if renameErr := root.Rename(tmpBase, name); renameErr != nil {
+		c.mu.Unlock()
 		return fmt.Errorf("pak cache rename temp: %w", renameErr)
 	}
 	cleanup = false
-
-	c.mu.Lock()
 	c.recordCacheWriteLocked(filepath.Join(subDir, name), int64(len(data)), time.Now(), name == pakTocCacheFileName)
 	if c.maxCacheBytes > 0 && c.totalBytes.Load() > c.maxCacheBytes {
 		c.evictLRUUnderLock()

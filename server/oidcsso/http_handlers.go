@@ -212,6 +212,18 @@ func isCrossOriginOIDCHTTPRequest(r *http.Request, client *Client) bool {
 	return false
 }
 
+// IsCrossOriginRequest reports whether r appears to come from a cross-origin browser context
+// relative to client's configured RedirectURL.
+func IsCrossOriginRequest(r *http.Request, client *Client) bool {
+	return isCrossOriginOIDCHTTPRequest(r, client)
+}
+
+// PublicHookErrorMessage returns a sanitized client-facing message for an OnAuthenticated
+// hook error, preserving explicit AppError.Message while redacting arbitrary internal errors.
+func PublicHookErrorMessage(err error) string {
+	return publicHookErrorMessage(err)
+}
+
 func publicHookErrorMessage(err error) string {
 	var appErr *solumerrors.AppError
 	if errors.As(err, &appErr) && strings.TrimSpace(appErr.Message) != "" {

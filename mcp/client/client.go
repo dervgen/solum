@@ -356,6 +356,9 @@ func (c *HTTPClient) WatchNotifications(ctx context.Context, onToolsChanged func
 		if err := c.Initialize(ctx); err != nil {
 			return err
 		}
+		if refreshed, rErr := c.resolveToken(ctx, ""); rErr == nil {
+			tok = refreshed
+		}
 		sid = c.sessionIDFor(tok)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpointURL, http.NoBody)
@@ -446,9 +449,9 @@ func DiscoverProtectedResource(ctx context.Context, httpClient *http.Client, end
 		return nil, fmt.Errorf("mcp/client: invalid endpoint URL %q", endpointURL)
 	}
 	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	isLoopback := host == "localhost" || host == "127.0.0.1" || host == "::1"
 	if scheme != "https" {
-		host := strings.ToLower(u.Hostname())
-		isLoopback := host == "localhost" || host == "127.0.0.1" || host == "::1"
 		if scheme != "http" || !allowLoopbackHTTP || !isLoopback {
 			return nil, fmt.Errorf("mcp/client: endpoint URL %q must use https (or loopback http when allowLoopbackHTTP=true)", endpointURL)
 		}
@@ -457,7 +460,7 @@ func DiscoverProtectedResource(ctx context.Context, httpClient *http.Client, end
 	hc := httpClient
 	if hc == nil {
 		hc = netguard.NewSafeHTTPClient(10*time.Second, netguard.Policy{
-			AllowLoopback: allowLoopbackHTTP,
+			AllowLoopback: allowLoopbackHTTP && isLoopback,
 		})
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, http.NoBody)
