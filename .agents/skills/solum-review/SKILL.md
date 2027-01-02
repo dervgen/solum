@@ -8,7 +8,7 @@ description: "solum Layer 1 Go 多模块公共底座专属零信任 Review 技�
 > **三向 Review 联动**：
 > - **继承 Layer 1 总控**：`all-overview/devenv-skills/skills/review-framework/SKILL.md`
 > - **绑定 Layer 2A 跨仓专项**：`review-backend-and-security` · `review-math-and-coord`（改 `core/coord` 或 `hdr` 时）· `review-cross-repo-integration`
-> - **必读本仓核心手册**：[`docs/core-handbook.md`](../../docs/core-handbook.md)
+> - **必读本仓核心手册**：[`docs/core-handbook.md`](../../../docs/core-handbook.md)
 
 ---
 
