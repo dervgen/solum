@@ -289,17 +289,17 @@ func (w *WSConn) ReadText(timeout time.Duration) (string, error) {
 
 		switch opcode {
 		case wsOpcodeText, wsOpcodeBin:
-			if fin && !inFrag {
+			if inFrag {
+				return "", errors.New("websocket unexpected data frame during fragmented message")
+			}
+			if fin {
 				return string(payload), nil
 			}
 			inFrag = true
-			if len(msgBuf)+len(payload) > maxMessageBytes {
+			if len(payload) > maxMessageBytes {
 				return "", errors.New("websocket fragmented message exceeds 16 MiB limit")
 			}
 			msgBuf = append(msgBuf, payload...)
-			if fin {
-				return string(msgBuf), nil
-			}
 		case wsOpcodeCont:
 			if !inFrag {
 				return "", errors.New("websocket unexpected continuation frame")

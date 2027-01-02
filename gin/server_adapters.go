@@ -155,15 +155,21 @@ func OTelMiddleware(serviceName string) gin.HandlerFunc {
 				attribute.String("http.route", route),
 			),
 		)
-		defer span.End()
+		panicked := true
+		defer func() {
+			status := c.Writer.Status()
+			if panicked {
+				status = http.StatusInternalServerError
+				span.SetStatus(codes.Error, "panic")
+			} else if status >= http.StatusInternalServerError {
+				span.SetStatus(codes.Error, http.StatusText(status))
+			}
+			span.SetAttributes(attribute.Int("http.response.status_code", status))
+			span.End()
+		}()
 
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
-
-		status := c.Writer.Status()
-		span.SetAttributes(attribute.Int("http.response.status_code", status))
-		if status >= http.StatusInternalServerError {
-			span.SetStatus(codes.Error, http.StatusText(status))
-		}
+		panicked = false
 	}
 }
