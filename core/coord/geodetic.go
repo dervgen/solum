@@ -60,25 +60,33 @@ func EcefToEnuCanonical(targetEcef, originEcef Vec3, originLatDeg, originLonDeg 
 	sinLon, cosLon := math.Sincos(DegToRad(originLonDeg))
 
 	if math.Abs(originLatDeg) > WGS84PolarSingularityLatDeg {
-		// Well-conditioned polar tangent basis (det=+1):
-		//   +Y_c = exact local ellipsoidal Up
-		//   +X_c = normalize(Up x (+/-X_ecef)) -> +Y_ecef at lon=0 (East)
-		//   +Z_c = +X_c x +Y_c -> +/-X_ecef at lon=0 (-North)
+		// Prime-meridian-anchored Gram-Schmidt polar tangent basis (det=+1)
+		// aligned with aether::render_space_frame::ecef_to_enu_canonical and
+		// @dervgen/tecton-math ecefToEnuCanonical (A9 / INV-11):
+		//   up    = (cosLat*cosLon, cosLat*sinLon, sinLat)
+		//   ref   = (0, 1, 0) if |up.Y| < 0.9 else (1, 0, 0)
+		//   east  = normalize(ref - dot(ref, up) * up)
+		//   north = cross(up, east)
 		upAxis := Vec3{
 			X: cosLat * cosLon,
 			Y: cosLat * sinLon,
 			Z: sinLat,
 		}
-		signLat := 1.0
-		if originLatDeg < 0 {
-			signLat = -1.0
+		refEast := Vec3{X: 0, Y: 1, Z: 0}
+		if math.Abs(upAxis.Y) >= 0.9 {
+			refEast = Vec3{X: 1, Y: 0, Z: 0}
 		}
-		eastAxis := Normalize(Cross(upAxis, Vec3{X: signLat}))
-		southAxis := Cross(eastAxis, upAxis)
+		proj := Dot(refEast, upAxis)
+		eastAxis := Normalize(Vec3{
+			X: refEast.X - proj*upAxis.X,
+			Y: refEast.Y - proj*upAxis.Y,
+			Z: refEast.Z - proj*upAxis.Z,
+		})
+		northAxis := Cross(upAxis, eastAxis)
 		return Vec3{
 			X: Dot(d, eastAxis),
 			Y: Dot(d, upAxis),
-			Z: Dot(d, southAxis),
+			Z: -Dot(d, northAxis),
 		}
 	}
 
