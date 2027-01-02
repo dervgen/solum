@@ -71,13 +71,23 @@ var blockedCIDRs = []netip.Prefix{
 	netip.MustParsePrefix("fec0::/10"),          // RFC 3879 deprecated site-local
 }
 
+var rfc1918CIDRs = []netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+}
+
 // Policy customizes SSRF filtering rules for outbound HTTP requests and dialers.
 type Policy struct {
 	AllowCIDRs                      []netip.Prefix
 	AllowEndpoints                  []string
+	PinnedLoopbackHostPorts         []string
 	MaxRedirects                    int
 	AllowPrivate                    bool
+	AllowLoopback                   bool
+	AllowRFC1918                    bool
 	BlockExternalToInternalRedirect bool
+	StripAuthOnCrossHostRedirect    bool
 }
 
 // LookupFunc abstracts DNS resolution for deterministic testing.
@@ -142,6 +152,12 @@ func IsDisallowedAddr(addr netip.Addr, policy Policy) bool {
 	if addr.Is4In6() {
 		return true
 	}
+	if policy.AllowLoopback && (unmapped.IsLoopback() || unwrapped.IsLoopback()) {
+		return false
+	}
+	if policy.AllowRFC1918 && (isRFC1918Addr(unmapped) || isRFC1918Addr(unwrapped)) {
+		return false
+	}
 	for _, allowed := range policy.AllowCIDRs {
 		if allowed.Contains(unmapped) || allowed.Contains(unwrapped) {
 			return false
@@ -205,13 +221,97 @@ func normalizeHostname(host string) string {
 	return strings.TrimRight(strings.ToLower(strings.TrimSpace(host)), ".")
 }
 
+func isRFC1918Addr(addr netip.Addr) bool {
+	for _, p := range rfc1918CIDRs {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
 func isAlwaysBlockedHostname(host string) bool {
 	h := normalizeHostname(host)
 	return h == "metadata.google.internal" ||
 		strings.HasSuffix(h, ".metadata.google.internal") ||
 		h == "metadata" ||
 		h == "metadata.goog" ||
+		strings.HasSuffix(h, ".metadata.goog") ||
 		h == "instance-data"
+}
+
+func isLoopbackHostname(host string) bool {
+	h := normalizeHostname(host)
+	return h == "localhost" || strings.HasSuffix(h, ".localhost")
+}
+
+// ResolvePinnedLoopbackHostPort returns the canonical `ip:port` literal (e.g.
+// `127.0.0.1:9000` or `[::1]:9000`) only when rawURL uses an explicit loopback
+// IP literal. Hostnames such as `localhost` are rejected to prevent DNS rebinding.
+func ResolvePinnedLoopbackHostPort(rawURL string) (string, bool) {
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(rawURL), "/"))
+	if err != nil || u.Host == "" {
+		return "", false
+	}
+	addr, err := netip.ParseAddr(u.Hostname())
+	if err != nil || !addr.IsValid() || !addr.Unmap().IsLoopback() {
+		return "", false
+	}
+	port := u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case schemeHTTPS:
+			port = "443"
+		case schemeHTTP:
+			port = "80"
+		default:
+			return "", false
+		}
+	}
+	return net.JoinHostPort(addr.Unmap().String(), port), true
+}
+
+func matchesAllowedHostPort(host, port string, endpoints []string) bool {
+	if len(endpoints) == 0 {
+		return false
+	}
+	normHost := normalizeHostname(host)
+	for _, ep := range endpoints {
+		eu, err := url.Parse(strings.TrimSpace(ep))
+		if err != nil || eu.Host == "" {
+			continue
+		}
+		epHost := normalizeHostname(eu.Hostname())
+		epPort := eu.Port()
+		if epPort == "" {
+			if strings.EqualFold(eu.Scheme, schemeHTTPS) {
+				epPort = "443"
+			} else {
+				epPort = "80"
+			}
+		}
+		if epHost == normHost && epPort == port {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesPinnedLoopback(host, port string, pinned []string) (string, bool) {
+	if len(pinned) == 0 {
+		return "", false
+	}
+	addr, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(host), "[]"))
+	if err != nil || !addr.IsValid() || !addr.Unmap().IsLoopback() {
+		return "", false
+	}
+	canonical := net.JoinHostPort(addr.Unmap().String(), port)
+	for _, candidate := range pinned {
+		if strings.TrimSpace(candidate) == canonical {
+			return canonical, true
+		}
+	}
+	return "", false
 }
 
 func isLocalOrInternalHostname(host string) bool {
@@ -283,7 +383,9 @@ func ValidateHostWithPolicy(host string, policy Policy) error {
 		return fmt.Errorf("%w: metadata host %q is forbidden", ErrBlocked, host)
 	}
 	if !policy.AllowPrivate && isLocalOrInternalHostname(lowerHost) {
-		return fmt.Errorf("%w: local or internal host %q is forbidden", ErrBlocked, host)
+		if !policy.AllowLoopback || !isLoopbackHostname(lowerHost) {
+			return fmt.Errorf("%w: local or internal host %q is forbidden", ErrBlocked, host)
+		}
 	}
 	if strings.Contains(lowerHost, "..") {
 		return fmt.Errorf("%w: invalid host %q", ErrInvalidURL, host)
@@ -329,6 +431,19 @@ func ValidateURL(rawURL string, policy Policy) error {
 		}
 		return nil
 	}
+	if len(policy.PinnedLoopbackHostPorts) > 0 {
+		port := u.Port()
+		if port == "" {
+			if scheme == schemeHTTPS {
+				port = "443"
+			} else {
+				port = "80"
+			}
+		}
+		if _, ok := matchesPinnedLoopback(host, port, policy.PinnedLoopbackHostPorts); ok {
+			return nil
+		}
+	}
 	return ValidateHostWithPolicy(host, policy)
 }
 
@@ -351,11 +466,23 @@ func SafeDialContextWithLookup(base *net.Dialer, policy Policy, lookup LookupFun
 		if splitErr != nil {
 			return nil, fmt.Errorf("%w: %w", ErrInvalidURL, splitErr)
 		}
-		if err := ValidateHostWithPolicy(host, policy); err != nil {
+		if pinnedAddr, ok := matchesPinnedLoopback(host, port, policy.PinnedLoopbackHostPorts); ok {
+			return base.DialContext(ctx, network, pinnedAddr)
+		}
+		allowedEndpoint := matchesAllowedHostPort(host, port, policy.AllowEndpoints)
+		if allowedEndpoint {
+			if isAlwaysBlockedHostname(host) {
+				return nil, fmt.Errorf("%w: metadata host %q is forbidden", ErrBlocked, host)
+			}
+		} else if err := ValidateHostWithPolicy(host, policy); err != nil {
 			return nil, err
 		}
 		if parsed, parseErr := netip.ParseAddr(host); parseErr == nil {
-			if IsDisallowedAddr(parsed, policy) {
+			if allowedEndpoint {
+				if IsMetadataOrSpecialAddr(parsed) {
+					return nil, fmt.Errorf("%w: metadata IP %s", ErrBlocked, parsed.String())
+				}
+			} else if IsDisallowedAddr(parsed, policy) {
 				return nil, fmt.Errorf("%w: restricted IP %s", ErrBlocked, parsed.String())
 			}
 			return base.DialContext(ctx, network, net.JoinHostPort(parsed.Unmap().String(), port))
@@ -368,7 +495,11 @@ func SafeDialContextWithLookup(base *net.Dialer, policy Policy, lookup LookupFun
 			return nil, fmt.Errorf("%w: no IP addresses resolved for %q", ErrBlocked, host)
 		}
 		for _, ip := range ips {
-			if IsDisallowedAddr(ip, policy) {
+			if allowedEndpoint {
+				if IsMetadataOrSpecialAddr(ip) {
+					return nil, fmt.Errorf("%w: resolved metadata IP %s for %q", ErrBlocked, ip.String(), host)
+				}
+			} else if IsDisallowedAddr(ip, policy) {
 				return nil, fmt.Errorf("%w: resolved restricted IP %s for %q", ErrBlocked, ip.String(), host)
 			}
 		}
@@ -411,6 +542,9 @@ func CheckRedirect(policy Policy) func(req *http.Request, via []*http.Request) e
 		}
 		if len(via) > 0 && via[len(via)-1] != nil && via[len(via)-1].URL != nil {
 			prev := via[len(via)-1].URL
+			if policy.StripAuthOnCrossHostRedirect && !strings.EqualFold(prev.Host, req.URL.Host) {
+				req.Header.Del("Authorization")
+			}
 			if policy.BlockExternalToInternalRedirect {
 				prevStrict := ValidateURL(prev.String(), Policy{}) == nil
 				nextStrict := ValidateURL(req.URL.String(), Policy{}) == nil

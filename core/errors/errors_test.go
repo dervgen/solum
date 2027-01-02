@@ -84,3 +84,29 @@ func TestResponder_InjectedLocaleLookup(t *testing.T) {
 		t.Fatalf("expected redacted 500 message, got %+v", env500)
 	}
 }
+
+func TestWriteHTTPWithOptions_RequestIDAndHint(t *testing.T) {
+	rec := httptest.NewRecorder()
+	WriteHTTPWithOptions(rec, BadRequest("invalid payload").WithFixHint("supply valid JSON"), WithRespondRequestID("req-435-01"))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", rec.Code)
+	}
+	var env Envelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode envelope: %v", err)
+	}
+	if env.Error.RequestID != "req-435-01" || env.Error.AgentFixHint != "supply valid JSON" || env.Error.Code != ECBadRequest {
+		t.Fatalf("unexpected envelope: %+v", env.Error)
+	}
+
+	// Non-AppError preserves request_id while redacting message.
+	rec500 := httptest.NewRecorder()
+	WriteHTTPWithOptions(rec500, stderrors.New("sensitive stack"), WithRespondRequestID("req-435-500"))
+	var env500 Envelope
+	if err := json.Unmarshal(rec500.Body.Bytes(), &env500); err != nil {
+		t.Fatalf("decode env500: %v", err)
+	}
+	if env500.Error.RequestID != "req-435-500" || env500.Error.Message != "internal server error" {
+		t.Fatalf("unexpected 500 envelope: %+v", env500.Error)
+	}
+}

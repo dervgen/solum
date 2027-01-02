@@ -166,6 +166,7 @@ type ErrorBody struct {
 	Code         ErrorCode `json:"code"`
 	Message      string    `json:"message"`
 	AgentFixHint string    `json:"agent_fix_hint,omitempty"`
+	RequestID    string    `json:"request_id,omitempty"`
 }
 
 // Envelope is the top-level JSON error response structure.
@@ -184,6 +185,11 @@ func WithRespondDetails(details any) RespondOption {
 // WithRespondHint sets the actionable agent_fix_hint field on an ErrorBody.
 func WithRespondHint(hint string) RespondOption {
 	return func(b *ErrorBody) { b.AgentFixHint = hint }
+}
+
+// WithRespondRequestID sets the correlation request_id field on an ErrorBody.
+func WithRespondRequestID(requestID string) RespondOption {
+	return func(b *ErrorBody) { b.RequestID = requestID }
 }
 
 // LocaleLookup is an optional hook used by HTTP/Gin error responders to localize
@@ -228,29 +234,51 @@ func (r *Responder) WriteCodeHTTP(w http.ResponseWriter, locale string, httpStat
 // WriteHTTP writes an error as a unified JSON envelope to a standard http.ResponseWriter.
 // Non-AppError errors are sanitized as 500 SOLUM_INTERNAL_ERROR without leaking internal messages.
 func WriteHTTP(w http.ResponseWriter, err error) {
+	WriteHTTPWithOptions(w, err)
+}
+
+// WriteHTTPWithOptions writes err as a unified JSON envelope, applying optional
+// RespondOption overrides such as WithRespondRequestID or WithRespondHint.
+func WriteHTTPWithOptions(w http.ResponseWriter, err error, opts ...RespondOption) {
 	if appErr, ok := AsAppError(err); ok {
-		WriteCodeHTTP(w, appErr.HTTPStatus(), appErr.ResolvedErrorCode(), appErr.Message, appErr.Details, appErr.AgentFixHint)
+		allOpts := make([]RespondOption, 0, 2+len(opts))
+		if appErr.Details != nil {
+			allOpts = append(allOpts, WithRespondDetails(appErr.Details))
+		}
+		if appErr.AgentFixHint != "" {
+			allOpts = append(allOpts, WithRespondHint(appErr.AgentFixHint))
+		}
+		allOpts = append(allOpts, opts...)
+		WriteCodeHTTPWithOptions(w, appErr.HTTPStatus(), appErr.ResolvedErrorCode(), appErr.Message, allOpts...)
 		return
 	}
-	WriteCodeHTTP(w, http.StatusInternalServerError, ECInternalError, defaultInternalErrorMessage, nil, "")
+	WriteCodeHTTPWithOptions(w, http.StatusInternalServerError, ECInternalError, defaultInternalErrorMessage, opts...)
 }
 
 // WriteCodeHTTP writes an explicit status, structured error code, and message as JSON.
 func WriteCodeHTTP(w http.ResponseWriter, httpStatus int, code ErrorCode, message string, details any, fixHint string) {
+	WriteCodeHTTPWithOptions(w, httpStatus, code, message, WithRespondDetails(details), WithRespondHint(fixHint))
+}
+
+// WriteCodeHTTPWithOptions writes an explicit status, structured error code,
+// message, and optional fields (details, agent_fix_hint, request_id) as JSON.
+func WriteCodeHTTPWithOptions(w http.ResponseWriter, httpStatus int, code ErrorCode, message string, opts ...RespondOption) {
 	if httpStatus < 100 || httpStatus >= 600 {
 		httpStatus = http.StatusInternalServerError
+	}
+	body := ErrorBody{
+		Code:    code,
+		Message: message,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&body)
+		}
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(httpStatus)
-	if err := json.NewEncoder(w).Encode(Envelope{
-		Error: ErrorBody{
-			Code:         code,
-			Message:      message,
-			Details:      details,
-			AgentFixHint: fixHint,
-		},
-	}); err != nil {
+	if err := json.NewEncoder(w).Encode(Envelope{Error: body}); err != nil {
 		// Response headers already committed; best-effort write.
 		return
 	}
