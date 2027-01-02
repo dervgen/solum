@@ -1,0 +1,777 @@
+{
+  "schema_version": "1.0.0",
+  "contract_id": "DERVGEN-COORD-PARITY-V2-8-EXTENDED",
+  "aligned_contract": "schemas/coordinate_system_contract.v2.json",
+  "aligned_base_golden": "schemas/golden/coordinate_parity_vectors.v2.json",
+  "extended_dcc_presets_4_cases": {
+    "MayaRH_YUp_Cm": {
+      "meters_per_unit": 0.01,
+      "to_canonical_basis": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "det": 1,
+      "flips_winding": false,
+      "flips_uv_v": true,
+      "flips_tangent_w": true,
+      "flips_normal_g": false,
+      "point_in_preset": [
+        130.0,
+        -270.0,
+        409.99999999999994
+      ],
+      "direction_in_preset": [
+        0.3708353202654836,
+        -0.8118286740947074,
+        0.4510159300526152
+      ],
+      "quat_neg_hemisphere_xyzw_in_preset": [
+        0.3507197138778779,
+        -0.45092534641441456,
+        0.2505140813413414,
+        -0.7816039337849853
+      ],
+      "cubicspline_dq_dt_xyzw_in_preset": [
+        0.12,
+        -0.34,
+        0.56,
+        -0.18
+      ],
+      "normal_in_preset": [
+        0.42163702135578396,
+        0.7378647873726218,
+        -0.5270462766947299
+      ],
+      "tangent_xyzw_in_preset": [
+        0.8432740427115678,
+        -0.10540925533894598,
+        0.5270462766947299,
+        -1.0
+      ],
+      "tetrahedron_vertices_in_preset": [
+        [
+          10.0,
+          -20.0,
+          30.0
+        ],
+        [
+          140.0,
+          10.0,
+          -10.0
+        ],
+        [
+          30.0,
+          150.0,
+          20.0
+        ],
+        [
+          20.0,
+          30.0,
+          160.0
+        ]
+      ],
+      "tetrahedron_indices_in_preset": [
+        [
+          0,
+          2,
+          1
+        ],
+        [
+          0,
+          1,
+          3
+        ],
+        [
+          1,
+          2,
+          3
+        ],
+        [
+          2,
+          0,
+          3
+        ]
+      ]
+    },
+    "HoudiniRH_YUp_RowVec": {
+      "meters_per_unit": 1.0,
+      "to_canonical_basis": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "det": 1,
+      "flips_winding": false,
+      "flips_uv_v": true,
+      "flips_tangent_w": true,
+      "flips_normal_g": false,
+      "point_in_preset": [
+        1.3,
+        -2.7,
+        4.1
+      ],
+      "direction_in_preset": [
+        0.3708353202654836,
+        -0.8118286740947074,
+        0.4510159300526152
+      ],
+      "quat_neg_hemisphere_xyzw_in_preset": [
+        0.3507197138778779,
+        -0.45092534641441456,
+        0.2505140813413414,
+        -0.7816039337849853
+      ],
+      "cubicspline_dq_dt_xyzw_in_preset": [
+        0.12,
+        -0.34,
+        0.56,
+        -0.18
+      ],
+      "normal_in_preset": [
+        0.42163702135578396,
+        0.7378647873726218,
+        -0.5270462766947299
+      ],
+      "tangent_xyzw_in_preset": [
+        0.8432740427115678,
+        -0.10540925533894598,
+        0.5270462766947299,
+        -1.0
+      ],
+      "tetrahedron_vertices_in_preset": [
+        [
+          0.1,
+          -0.2,
+          0.3
+        ],
+        [
+          1.4,
+          0.1,
+          -0.1
+        ],
+        [
+          0.3,
+          1.5,
+          0.2
+        ],
+        [
+          0.2,
+          0.3,
+          1.6
+        ]
+      ],
+      "tetrahedron_indices_in_preset": [
+        [
+          0,
+          2,
+          1
+        ],
+        [
+          0,
+          1,
+          3
+        ],
+        [
+          1,
+          2,
+          3
+        ],
+        [
+          2,
+          0,
+          3
+        ]
+      ],
+      "vector_mul": "v*M_transpose_at_boundary",
+      "vdb_voxel_center_offset": 0.5
+    },
+    "ThreeDsMaxRH_ZUp_Inch": {
+      "meters_per_unit": 0.0254,
+      "to_canonical_basis": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ],
+        [
+          0.0,
+          -1.0,
+          0.0
+        ]
+      ],
+      "det": 1,
+      "flips_winding": false,
+      "flips_uv_v": true,
+      "flips_tangent_w": true,
+      "flips_normal_g": false,
+      "point_in_preset": [
+        51.181102362204726,
+        -161.41732283464566,
+        -106.29921259842521
+      ],
+      "direction_in_preset": [
+        0.3708353202654836,
+        -0.4510159300526152,
+        -0.8118286740947074
+      ],
+      "quat_neg_hemisphere_xyzw_in_preset": [
+        0.3507197138778779,
+        -0.2505140813413414,
+        -0.45092534641441456,
+        -0.7816039337849853
+      ],
+      "cubicspline_dq_dt_xyzw_in_preset": [
+        0.12,
+        -0.56,
+        -0.34,
+        -0.18
+      ],
+      "normal_in_preset": [
+        0.42163702135578396,
+        0.5270462766947299,
+        0.7378647873726218
+      ],
+      "tangent_xyzw_in_preset": [
+        0.8432740427115678,
+        -0.5270462766947299,
+        -0.10540925533894598,
+        -1.0
+      ],
+      "tetrahedron_vertices_in_preset": [
+        [
+          3.9370078740157486,
+          -11.811023622047244,
+          -7.874015748031497
+        ],
+        [
+          55.118110236220474,
+          3.9370078740157486,
+          3.9370078740157486
+        ],
+        [
+          11.811023622047244,
+          -7.874015748031497,
+          59.05511811023622
+        ],
+        [
+          7.874015748031497,
+          -62.99212598425198,
+          11.811023622047244
+        ]
+      ],
+      "tetrahedron_indices_in_preset": [
+        [
+          0,
+          2,
+          1
+        ],
+        [
+          0,
+          1,
+          3
+        ],
+        [
+          1,
+          2,
+          3
+        ],
+        [
+          2,
+          0,
+          3
+        ]
+      ]
+    },
+    "ColmapOpenCV_W2C": {
+      "meters_per_unit": 1.0,
+      "to_canonical_basis": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          -1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ]
+      ],
+      "det": 1,
+      "flips_winding": false,
+      "flips_uv_v": false,
+      "flips_tangent_w": false,
+      "flips_normal_g": false,
+      "point_in_preset": [
+        1.3,
+        2.7,
+        -4.1
+      ],
+      "direction_in_preset": [
+        0.3708353202654836,
+        0.8118286740947074,
+        -0.4510159300526152
+      ],
+      "quat_neg_hemisphere_xyzw_in_preset": [
+        0.3507197138778779,
+        0.45092534641441456,
+        -0.2505140813413414,
+        -0.7816039337849853
+      ],
+      "cubicspline_dq_dt_xyzw_in_preset": [
+        0.12,
+        0.34,
+        -0.56,
+        -0.18
+      ],
+      "normal_in_preset": [
+        0.42163702135578396,
+        -0.7378647873726218,
+        0.5270462766947299
+      ],
+      "tangent_xyzw_in_preset": [
+        0.8432740427115678,
+        0.10540925533894598,
+        -0.5270462766947299,
+        1.0
+      ],
+      "tetrahedron_vertices_in_preset": [
+        [
+          0.1,
+          0.2,
+          -0.3
+        ],
+        [
+          1.4,
+          -0.1,
+          0.1
+        ],
+        [
+          0.3,
+          -1.5,
+          -0.2
+        ],
+        [
+          0.2,
+          -0.3,
+          -1.6
+        ]
+      ],
+      "tetrahedron_indices_in_preset": [
+        [
+          0,
+          2,
+          1
+        ],
+        [
+          0,
+          1,
+          3
+        ],
+        [
+          1,
+          2,
+          3
+        ],
+        [
+          2,
+          0,
+          3
+        ]
+      ],
+      "extrinsics_kind": "WorldToCamera"
+    }
+  },
+  "INV_09_to_14_cases": {
+    "INV_09_sh_phase_conversion": {
+      "phase_convention": "NoCondonShortley_OrthonormalRealSH",
+      "condon_shortley_phase_included": false,
+      "odd_m_sign_flip_indices_l0_to_l3": [
+        1,
+        3,
+        5,
+        7,
+        9,
+        11,
+        13,
+        15
+      ],
+      "reflection_odd_band_indices_l1_l3": [
+        1,
+        2,
+        3,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ]
+    },
+    "INV_10_ambix_to_canonical": {
+      "basis_matrix": [
+        [
+          0.0,
+          -1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ],
+        [
+          -1.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "det": 1,
+      "front_ambix": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "expected_front_canonical": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "left_ambix": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "expected_left_canonical": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "up_ambix": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "expected_up_canonical": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    "INV_11_wgs84_ecef_enu": {
+      "semi_major_axis_m": 6378137.0,
+      "inverse_flattening": 298.257223563,
+      "enu_to_canonical_basis": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ],
+        [
+          0.0,
+          -1.0,
+          0.0
+        ]
+      ],
+      "cases": [
+        {
+          "name": "equator_prime_meridian",
+          "lat_deg": 0.0,
+          "lon_deg": 0.0,
+          "alt_m": 0.0,
+          "expected_ecef_m": [
+            6378137.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "name": "polar_guard_89_95deg",
+          "lat_deg": 89.95,
+          "lon_deg": 45.0,
+          "alt_m": 100.0,
+          "expected_ecef_m": [
+            3949.03971354447,
+            3949.03971354447,
+            6356849.877422643
+          ]
+        }
+      ],
+      "polar_tangent_basis_rule": "gram_schmidt_ref_east_0_1_0_or_1_0_0_north_eq_up_cross_east",
+      "polar_enu_case": {
+        "name": "polar_guard_89_95deg_1000km_enu",
+        "origin_lat_deg": 89.95,
+        "origin_lon_deg": 45.0,
+        "origin_alt_m": 100.0,
+        "origin_ecef_m": [
+          3949.03971354447,
+          3949.03971354447,
+          6356849.877422643
+        ],
+        "target_ecef_m": [
+          603949.0397135444,
+          -796050.9602864556,
+          6366849.877422643
+        ],
+        "expected_canonical_enu_m": [
+          -800006.246823154,
+          9876.582792997764,
+          599993.7150973033
+        ]
+      },
+      "non_polar_1000km_case": {
+        "name": "san_francisco_north_1000km_enu",
+        "origin_lat_deg": 37.7749,
+        "origin_lon_deg": -122.4194,
+        "origin_alt_m": 10.0,
+        "target_lat_deg": 46.7749,
+        "target_lon_deg": -122.4194,
+        "target_alt_m": 500.0,
+        "expected_canonical_enu_m": [
+          1.7462298274040222e-10,
+          -77892.34838524857,
+          -995680.2861862998
+        ]
+      }
+    },
+    "INV_12_yz_mirror_and_quat_unwrap": {
+      "input_quat_wxyz": [
+        0.7071067811865476,
+        0.3,
+        -0.4,
+        0.5
+      ],
+      "expected_mirrored_wxyz": [
+        0.7071067811865476,
+        0.3,
+        0.4,
+        -0.5
+      ],
+      "sequence_raw_xyzw": [
+        [
+          0.0,
+          0.9961946980917455,
+          0.0,
+          0.08715574274765817
+        ],
+        [
+          0.0,
+          -0.9961946980917455,
+          0.0,
+          0.08715574274765817
+        ]
+      ],
+      "expected_unwrapped_xyzw": [
+        [
+          0.0,
+          0.9961946980917455,
+          0.0,
+          0.08715574274765817
+        ],
+        [
+          0.0,
+          0.9961946980917455,
+          0.0,
+          -0.08715574274765817
+        ]
+      ]
+    },
+    "INV_13_so3_and_covariant_pullback": {
+      "small_angle_phi": [
+        1e-07,
+        -2e-07,
+        1.5e-07
+      ],
+      "expected_small_angle_quat_xyzw": [
+        4.9999999999999846e-08,
+        -9.999999999999969e-08,
+        7.499999999999977e-08,
+        0.9999999999999909
+      ],
+      "scale_matrix_diag": [
+        -1.0,
+        2.0,
+        0.5
+      ],
+      "grad_y": [
+        0.3,
+        -0.7,
+        1.2
+      ],
+      "expected_covariant_grad_x": [
+        -0.3,
+        -1.4,
+        0.6
+      ],
+      "non_symmetric_matrix_rows": [
+        [
+          2.0,
+          0.5,
+          -0.25
+        ],
+        [
+          -0.75,
+          1.5,
+          0.4
+        ],
+        [
+          0.3,
+          -0.6,
+          -1.2
+        ]
+      ],
+      "expected_non_symmetric_covariant_grad_x": [
+        1.4849999999999999,
+        -1.6199999999999999,
+        -1.795
+      ],
+      "se3_right_perturbation_case": {
+        "rho": [
+          1.25,
+          -0.5,
+          0.75
+        ],
+        "phi": [
+          0.1,
+          -0.2,
+          0.3
+        ],
+        "expected_quat_xyzw": [
+          0.049708843324859475,
+          -0.09941768664971895,
+          0.14912652997457843,
+          0.9825509821552589
+        ],
+        "expected_translation": [
+          1.228484495426219,
+          -0.35505193134500984,
+          0.8538038806279203
+        ]
+      }
+    },
+    "INV_14_safe_bc5_normal": {
+      "cases_input_domain": "snorm_minus1_to_1",
+      "cases": [
+        {
+          "name": "unit_interior",
+          "xy": [
+            0.3,
+            -0.4
+          ],
+          "expected_xyz": [
+            0.3,
+            -0.4,
+            0.8660254037844386
+          ]
+        },
+        {
+          "name": "outside_unit_disk_clamped",
+          "xy": [
+            1.0,
+            1.0
+          ],
+          "expected_xyz": [
+            0.7071067811865475,
+            0.7071067811865475,
+            0.0
+          ]
+        }
+      ],
+      "unorm_cases_input_domain": "unorm_0_to_1",
+      "unorm_cases": [
+        {
+          "name": "flat_unorm",
+          "rg_unorm": [
+            0.5,
+            0.5
+          ],
+          "flip_green": false,
+          "expected_xyz": [
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        {
+          "name": "interior_opengl_unorm",
+          "rg_unorm": [
+            0.65,
+            0.3
+          ],
+          "flip_green": false,
+          "expected_xyz": [
+            0.30000000000000004,
+            -0.4,
+            0.8660254037844386
+          ]
+        },
+        {
+          "name": "interior_directx_flip_g_unorm",
+          "rg_unorm": [
+            0.65,
+            0.3
+          ],
+          "flip_green": true,
+          "expected_xyz": [
+            0.30000000000000004,
+            0.4,
+            0.8660254037844386
+          ]
+        },
+        {
+          "name": "outside_unit_disk_unorm_clamped",
+          "rg_unorm": [
+            1.0,
+            1.0
+          ],
+          "flip_green": false,
+          "expected_xyz": [
+            0.7071067811865475,
+            0.7071067811865475,
+            0.0
+          ]
+        }
+      ]
+    }
+  }
+}
