@@ -62,44 +62,44 @@ func createManualResetEvent() (syscall.Handle, error) {
 	return syscall.Handle(r1), nil
 }
 
-func waitOverlapped(h syscall.Handle, ol *syscall.Overlapped, deadline time.Time) (uint32, error) {
-	timeoutMS := uint32(waitInfinite)
-	if !deadline.IsZero() {
-		rem := time.Until(deadline)
-		if rem <= 0 {
+func waitOverlapped(h syscall.Handle, ol *syscall.Overlapped, deadlineAtom *atomic.Int64) (uint32, error) {
+	const pollSliceMS = 100
+	for {
+		deadline := loadDeadline(deadlineAtom)
+		timeoutMS := uint32(pollSliceMS)
+		if !deadline.IsZero() {
+			rem := time.Until(deadline)
+			if rem <= 0 {
+				_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(ol)))
+				var n uint32
+				_, _, _ = procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(ol)), uintptr(unsafe.Pointer(&n)), 1)
+				return 0, os.ErrDeadlineExceeded
+			}
+			ms := rem.Milliseconds()
+			if ms == 0 {
+				ms = 1
+			}
+			if ms < pollSliceMS {
+				timeoutMS = uint32(ms)
+			}
+		}
+		ev, waitErr := syscall.WaitForSingleObject(ol.HEvent, timeoutMS)
+		if ev == waitTimeout {
+			continue
+		}
+		if ev != waitObject0 {
 			_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(ol)))
 			var n uint32
 			_, _, _ = procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(ol)), uintptr(unsafe.Pointer(&n)), 1)
-			return 0, os.ErrDeadlineExceeded
+			return 0, waitErr
 		}
-		ms := rem.Milliseconds()
-		if ms == 0 {
-			ms = 1
+		var transferred uint32
+		r1, _, resErr := procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(ol)), uintptr(unsafe.Pointer(&transferred)), 0)
+		if r1 == 0 {
+			return transferred, resErr
 		}
-		if ms > 0xFFFFFFFE {
-			ms = 0xFFFFFFFE
-		}
-		timeoutMS = uint32(ms)
+		return transferred, nil
 	}
-	ev, waitErr := syscall.WaitForSingleObject(ol.HEvent, timeoutMS)
-	if ev == waitTimeout {
-		_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(ol)))
-		var n uint32
-		_, _, _ = procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(ol)), uintptr(unsafe.Pointer(&n)), 1)
-		return 0, os.ErrDeadlineExceeded
-	}
-	if ev != waitObject0 {
-		_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(ol)))
-		var n uint32
-		_, _, _ = procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(ol)), uintptr(unsafe.Pointer(&n)), 1)
-		return 0, waitErr
-	}
-	var transferred uint32
-	r1, _, resErr := procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(ol)), uintptr(unsafe.Pointer(&transferred)), 0)
-	if r1 == 0 {
-		return transferred, resErr
-	}
-	return transferred, nil
 }
 
 func currentUserPipeSecurityDescriptor() (uintptr, error) {
@@ -146,20 +146,19 @@ func (p pipeAddr) String() string  { return string(p) }
 // pipeOverlappedConn wraps a FILE_FLAG_OVERLAPPED Windows Named Pipe handle with
 // independent Read/Write synchronization so full-duplex net/http handlers never deadlock.
 type pipeOverlappedConn struct {
-	h      syscall.Handle
-	addr   pipeAddr
-	closed atomic.Bool
-
-	readMu        sync.Mutex
-	readEv        syscall.Handle
-	readDL        atomic.Int64 // UnixNano; 0 means none
-	writeMu       sync.Mutex
-	writeEv       syscall.Handle
-	writeDL       atomic.Int64 // UnixNano; 0 means none
-	olMu          sync.Mutex
+	addr          pipeAddr
 	activeReadOL  *syscall.Overlapped
 	activeWriteOL *syscall.Overlapped
+	h             syscall.Handle
+	readEv        syscall.Handle
+	writeEv       syscall.Handle
+	readDL        atomic.Int64 // UnixNano; 0 means none
+	writeDL       atomic.Int64 // UnixNano; 0 means none
 	closeOnce     sync.Once
+	readMu        sync.Mutex
+	writeMu       sync.Mutex
+	olMu          sync.Mutex
+	closed        atomic.Bool
 }
 
 func newPipeOverlappedConn(h syscall.Handle, addr pipeAddr) (*pipeOverlappedConn, error) {
@@ -249,7 +248,7 @@ func (c *pipeOverlappedConn) Read(p []byte) (int, error) {
 		return int(done), nil
 	}
 	if errors.Is(err, syscall.Errno(errorIOPending)) {
-		n, wErr := waitOverlapped(c.h, &ol, loadDeadline(&c.readDL))
+		n, wErr := waitOverlapped(c.h, &ol, &c.readDL)
 		if wErr != nil {
 			if !c.closed.Load() {
 				if dl := loadDeadline(&c.readDL); !dl.IsZero() && !time.Now().Before(dl) {
@@ -298,7 +297,7 @@ func (c *pipeOverlappedConn) Write(p []byte) (int, error) {
 			continue
 		}
 		if errors.Is(err, syscall.Errno(errorIOPending)) {
-			n, wErr := waitOverlapped(c.h, &ol, loadDeadline(&c.writeDL))
+			n, wErr := waitOverlapped(c.h, &ol, &c.writeDL)
 			clearOL()
 			total += int(n)
 			if wErr != nil {

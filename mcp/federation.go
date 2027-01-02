@@ -121,7 +121,7 @@ func (cd *CompositeDispatcher) NotifyUpstreamChanged(tenantSub string) {
 // tools/call to the owning upstream or local dispatcher, and forwards other methods locally.
 func (cd *CompositeDispatcher) HandleRPC(ctx context.Context, call CallContext, req RPCRequest) (any, *RPCError) {
 	switch req.Method {
-	case "tools/list":
+	case methodToolsList:
 		return cd.handleToolsList(ctx, call, req)
 	case "tools/call":
 		return cd.handleToolsCall(ctx, call, req)
@@ -219,8 +219,16 @@ func (cd *CompositeDispatcher) handleToolsCall(ctx context.Context, call CallCon
 
 	route, ok := cd.resolveRoute(call.Principal.Subject, toolName)
 	if !ok {
-		// Prefix match fallback even before tools/list warmup.
-		route, ok = cd.resolveByPrefix(toolName)
+		// Prefix match fallback before tools/list warmup; when an upstream enforces MaxTools,
+		// warm up the bounded catalog first so prefix routing cannot bypass MaxTools limits.
+		if prefixRoute, pOK := cd.resolveByPrefix(toolName); pOK {
+			if prefixRoute.backend.MaxTools > 0 {
+				_, _ = cd.handleToolsList(ctx, call, RPCRequest{Method: methodToolsList})
+				route, ok = cd.resolveRoute(call.Principal.Subject, toolName)
+			} else {
+				route, ok = prefixRoute, true
+			}
+		}
 	}
 	if ok && route.backend.Caller != nil {
 		var token string

@@ -143,9 +143,23 @@ type Config struct {
 	EnableSSEStream bool
 }
 
+const (
+	defaultMaxSSESubsPerTenant = 64
+	defaultSSEKeepalive        = 15 * time.Second
+)
+
 type sseSubscriber struct {
 	ch        chan string
+	done      chan struct{}
 	tenantSub string
+	sessionID string
+	closeOnce sync.Once
+}
+
+func (s *sseSubscriber) close() {
+	s.closeOnce.Do(func() {
+		close(s.done)
+	})
 }
 
 // Handler serves MCP Streamable HTTP (`POST/GET/DELETE /mcp`) and RFC 9728 metadata.
@@ -239,7 +253,7 @@ func NewHandler(cfg Config) *Handler {
 		}
 	}
 
-	return &Handler{
+	h := &Handler{
 		validator:             cfg.Validator,
 		dispatcher:            cfg.Dispatcher,
 		readOnlyDispatcher:    cfg.ReadOnlyDispatcher,
@@ -266,6 +280,27 @@ func NewHandler(cfg Config) *Handler {
 		enableSSEStream:       cfg.EnableSSEStream,
 		sseSubs:               make(map[uint64]*sseSubscriber),
 	}
+	userOnClose := cfg.OnSessionClose
+	sessions.SetOnEvict(func(tenantSub, sessionID string) {
+		h.closeSessionSSE(tenantSub, sessionID)
+		if userOnClose != nil {
+			userOnClose(tenantSub, sessionID)
+		}
+	})
+	return h
+}
+
+func (h *Handler) closeSessionSSE(tenantSub, sessionID string) {
+	if h == nil || sessionID == "" {
+		return
+	}
+	h.sseMu.RLock()
+	for _, sub := range h.sseSubs {
+		if sub.sessionID == sessionID && (tenantSub == "" || sub.tenantSub == tenantSub) {
+			sub.close()
+		}
+	}
+	h.sseMu.RUnlock()
 }
 
 // Jobs returns the handler's tenant-scoped async JobStore.
@@ -435,9 +470,25 @@ func (h *Handler) handleGetSSE(w http.ResponseWriter, r *http.Request, principal
 	subID := h.sseSeq.Add(1)
 	sub := &sseSubscriber{
 		tenantSub: principal.Subject,
+		sessionID: sessionID,
 		ch:        make(chan string, 16),
+		done:      make(chan struct{}),
 	}
 	h.sseMu.Lock()
+	tenantSubs := 0
+	for _, existing := range h.sseSubs {
+		if existing.tenantSub == principal.Subject {
+			tenantSubs++
+		}
+	}
+	if tenantSubs >= defaultMaxSSESubsPerTenant {
+		h.sseMu.Unlock()
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			fieldError:   "too_many_sse_streams",
+			fieldMessage: "tenant SSE stream limit reached",
+		})
+		return
+	}
 	h.sseSubs[subID] = sub
 	h.sseMu.Unlock()
 	defer func() {
@@ -455,11 +506,21 @@ func (h *Handler) handleGetSSE(w http.ResponseWriter, r *http.Request, principal
 	}
 	flusher.Flush()
 
+	keepalive := time.NewTicker(defaultSSEKeepalive)
+	defer keepalive.Stop()
+
 	var evID uint64
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-sub.done:
+			return
+		case <-keepalive.C:
+			if _, wErr := fmt.Fprint(w, ": keepalive\n\n"); wErr != nil {
+				return
+			}
+			flusher.Flush()
 		case msg := <-sub.ch:
 			evID++
 			if _, wErr := fmt.Fprintf(w, "id: %d\nevent: message\ndata: %s\n\n", evID, msg); wErr != nil {

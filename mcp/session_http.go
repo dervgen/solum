@@ -78,6 +78,7 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request, principal
 		writeJSON(w, http.StatusNotFound, map[string]string{fieldError: "session_not_found"})
 		return
 	}
+	h.closeSessionSSE(principal.Subject, sessionID)
 	if h.onSessionClose != nil {
 		h.onSessionClose(principal.Subject, sessionID)
 	}

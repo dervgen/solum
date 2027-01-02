@@ -4,7 +4,6 @@ package browser
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/url"
 	"os/exec"
 	"runtime"
@@ -14,17 +13,22 @@ import (
 )
 
 // ValidateBrowserURL verifies that rawURL is a safe HTTPS origin (or loopback HTTP)
-// without userinfo, fragments, or control characters before handing it to an OS browser.
+// without userinfo, fragments, whitespace, quotes, percent-expansion, or control
+// characters before handing it to an OS browser.
 // Query strings (such as ?code=XXXX-XXXX) are preserved.
 func ValidateBrowserURL(rawURL string) (string, error) {
 	for i := range len(rawURL) {
-		if rawURL[i] < 0x20 || rawURL[i] == 0x7f {
+		ch := rawURL[i]
+		if ch < 0x20 || ch == 0x7f {
 			return "", errors.New("pal/browser: browser URL must not contain control characters")
 		}
 	}
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
 		return "", errors.New("pal/browser: browser URL is required")
+	}
+	if strings.ContainsAny(trimmed, " \t\"'`%") {
+		return "", errors.New("pal/browser: browser URL must not contain whitespace, quotes, or percent characters")
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || u.Host == "" {
@@ -61,10 +65,10 @@ func OpenBrowser(rawURL string) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("pal/browser: open browser: %w", err)
 	}
-	go func() {
-		if wErr := cmd.Wait(); wErr != nil {
-			slog.Debug("pal/browser: browser process exited with error", "error", wErr)
+	if cmd.Process != nil {
+		if relErr := cmd.Process.Release(); relErr != nil {
+			return fmt.Errorf("pal/browser: release browser process: %w", relErr)
 		}
-	}()
+	}
 	return nil
 }

@@ -3,9 +3,12 @@
 package proc
 
 import (
+	"log/slog"
 	"os/exec"
 	"syscall"
 	"unsafe"
+
+	coreprocgroup "github.com/dervgen/solum/core/procgroup"
 )
 
 var (
@@ -53,12 +56,10 @@ type jobObjectExtendedLimitInfo struct {
 }
 
 func ConfigureWorkerCmd(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP,
-	}
+	coreprocgroup.SetProcessGroup(cmd)
 }
 
-// attachWorkerJob binds the spawned worker PID to a Job Object configured with
+// AttachWorkerJob binds the spawned worker PID to a Job Object configured with
 // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so supervisor crashes never orphan child workers.
 func AttachWorkerJob(cmd *exec.Cmd) func() {
 	if cmd == nil || cmd.Process == nil {
@@ -66,20 +67,26 @@ func AttachWorkerJob(cmd *exec.Cmd) func() {
 	}
 	job, _, err := procCreateJobObjectW.Call(0, 0)
 	if job == 0 {
-		_ = err
+		slog.Warn("pal/proc: CreateJobObjectW failed", "pid", cmd.Process.Pid, "error", err)
 		return func() {}
 	}
 	info := jobObjectExtendedLimitInfo{}
 	info.BasicLimitInformation.LimitFlags = jobObjectLimitKillOnJobClose
-	_, _, _ = procSetInformationJobObject.Call(
+	if r1, _, setErr := procSetInformationJobObject.Call(
 		job,
 		jobObjectExtendedLimitInformation,
 		uintptr(unsafe.Pointer(&info)),
 		unsafe.Sizeof(info),
-	)
+	); r1 == 0 {
+		slog.Warn("pal/proc: SetInformationJobObject failed", "pid", cmd.Process.Pid, "error", setErr)
+	}
 	procHandle, openErr := syscall.OpenProcess(processSetQuota|processTerminate, false, uint32(cmd.Process.Pid))
-	if openErr == nil {
-		_, _, _ = procAssignProcessToJobObj.Call(job, uintptr(procHandle))
+	if openErr != nil {
+		slog.Warn("pal/proc: OpenProcess failed for Job Object attachment", "pid", cmd.Process.Pid, "error", openErr)
+	} else {
+		if r1, _, assignErr := procAssignProcessToJobObj.Call(job, uintptr(procHandle)); r1 == 0 {
+			slog.Warn("pal/proc: AssignProcessToJobObject failed", "pid", cmd.Process.Pid, "error", assignErr)
+		}
 		_ = syscall.CloseHandle(procHandle)
 	}
 	return func() {

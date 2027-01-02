@@ -114,6 +114,7 @@ type Client struct {
 	codec        *SessionCodec
 	jwks         *authmw.JWKSCache
 	disc         *DiscoveryMetadata
+	jwksURI      string
 	discFlight   singleflight.Group
 	cfg          Config
 	discMu       sync.RWMutex
@@ -236,17 +237,31 @@ func validateEndpointURL(raw string) error {
 }
 
 // SanitizeRedirectTarget constrains post-login/logout targets to safe relative
-// paths starting with a single "/" (blocking open redirects like //evil.com).
+// paths starting with a single "/" (blocking open redirects like //evil.com,
+// backslash prefixes, and ASCII control characters). Both target and fallback
+// are validated so an untrusted fallback can never introduce an open redirect.
 func SanitizeRedirectTarget(target, fallback string) string {
-	cleanFallback := strings.TrimSpace(fallback)
-	if cleanFallback == "" {
-		cleanFallback = "/"
+	cleanFallback := "/"
+	if fb := strings.TrimSpace(fallback); isSafeRelativeRedirect(fb) {
+		cleanFallback = fb
 	}
 	t := strings.TrimSpace(target)
-	if t == "" || !strings.HasPrefix(t, "/") || strings.HasPrefix(t, "//") || strings.HasPrefix(t, "/\\") {
+	if !isSafeRelativeRedirect(t) {
 		return cleanFallback
 	}
 	return t
+}
+
+func isSafeRelativeRedirect(s string) bool {
+	if s == "" || !strings.HasPrefix(s, "/") || strings.HasPrefix(s, "//") || strings.HasPrefix(s, "/\\") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // Discovery fetches (with in-memory caching and singleflight coalescing) OIDC metadata.
@@ -708,8 +723,9 @@ type idTokenClaims struct {
 func (c *Client) getOrCreateJWKS(jwksURI string) *authmw.JWKSCache {
 	c.jwksMu.Lock()
 	defer c.jwksMu.Unlock()
-	if c.jwks == nil {
+	if c.jwks == nil || (c.ownsJWKS && jwksURI != "" && c.jwksURI != jwksURI) {
 		c.jwks = authmw.NewJWKSCache(jwksURI, authmw.WithHTTPClient(c.httpClient))
+		c.jwksURI = jwksURI
 		c.ownsJWKS = true
 	}
 	return c.jwks
@@ -736,7 +752,7 @@ func (c *Client) verifyIDToken(ctx context.Context, disc *DiscoveryMetadata, raw
 	if err != nil || !tok.Valid {
 		return nil, fmt.Errorf("verify id_token signature/claims: %w: %w", err, ErrIDTokenInvalid)
 	}
-	if checkNonce && subtle.ConstantTimeCompare([]byte(claims.Nonce), []byte(expectedNonce)) != 1 {
+	if checkNonce && (expectedNonce == "" || subtle.ConstantTimeCompare([]byte(claims.Nonce), []byte(expectedNonce)) != 1) {
 		return nil, fmt.Errorf("id_token nonce mismatch: %w", ErrIDTokenInvalid)
 	}
 	return &UserInfo{

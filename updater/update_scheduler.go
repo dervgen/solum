@@ -334,8 +334,10 @@ func (u *UpdateScheduler) Run(ctx context.Context) {
 func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWindow bool) (UpdateResult, error) {
 	u.mu.Lock()
 	if u.runInFlight {
+		curMode := u.autoCfg.Mode
+		curTrack := u.autoCfg.Track
 		u.mu.Unlock()
-		return UpdateResult{Status: "busy", Mode: u.autoCfg.Mode, Track: u.autoCfg.Track, CurrentVersion: u.cfg.Version}, nil
+		return UpdateResult{Status: "busy", Mode: curMode, Track: curTrack, CurrentVersion: u.cfg.Version}, nil
 	}
 	u.runInFlight = true
 	autoCfg := u.autoCfg
@@ -391,7 +393,12 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 	u.stateMu.Lock()
 	st, loadErr := LoadUpdateState(u.cfg.StateDir)
 	if loadErr != nil {
-		st = UpdateState{}
+		u.stateMu.Unlock()
+		u.updateStatus(func(s *UpdateStatusSnapshot) {
+			s.State = stateError
+			s.LastError = loadErr.Error()
+		})
+		return UpdateResult{}, fmt.Errorf("updater: load state: %w", loadErr)
 	}
 	if st.Phase == statePendingVerify {
 		u.stateMu.Unlock()
@@ -515,6 +522,7 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 		})
 		return res, nil
 	}
+	saveStateBestEffort(u.cfg.StateDir, st)
 	u.stateMu.Unlock()
 
 	// Stage 2: Drain active worker calls gracefully before touching the live binary.
@@ -573,10 +581,31 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 		defer closeBestEffort(lock)
 	}
 
+	// Re-verify staged artifact integrity under update.lock right before swap to
+	// defeat any TOCTOU tampering while Stage 2 drained active worker calls.
+	if res.StagedSHA256 != "" {
+		if vErr := verifyFileSHA256(res.StagedPath, res.StagedSHA256); vErr != nil {
+			u.updateStatus(func(s *UpdateStatusSnapshot) {
+				s.State = stateError
+				s.PendingVersion = ""
+				s.LastError = vErr.Error()
+			})
+			return res, vErr
+		}
+	}
+
 	backupCandidate := targetPath + ".old"
 	u.stateMu.Lock()
 	if latest, lErr := LoadUpdateState(u.cfg.StateDir); lErr == nil {
 		st = latest
+	}
+	if res.ManifestSeq > 0 {
+		if st.LastSeqByTrack == nil {
+			st.LastSeqByTrack = make(map[string]uint64)
+		}
+		if res.ManifestSeq > st.LastSeqByTrack[autoCfg.Track] {
+			st.LastSeqByTrack[autoCfg.Track] = res.ManifestSeq
+		}
 	}
 	st.Phase = statePendingVerify
 	st.FromVersion = u.cfg.Version

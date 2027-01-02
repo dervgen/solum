@@ -117,7 +117,6 @@ func Init(ctx context.Context, cfg Config) (shutdown func(context.Context) error
 		sdktrace.WithBatcher(traceExporter),
 		sdktrace.WithResource(res),
 	)
-	otel.SetTracerProvider(tp)
 
 	// --- Metric exporter ---
 	metricExporter, err := otlpmetricgrpc.New(ctx,
@@ -132,6 +131,8 @@ func Init(ctx context.Context, cfg Config) (shutdown func(context.Context) error
 		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(metricExporter)),
 		sdkmetric.WithResource(res),
 	)
+	// Publish global providers only after both exporters initialized cleanly.
+	otel.SetTracerProvider(tp)
 	otel.SetMeterProvider(mp)
 
 	// Return a combined shutdown function.

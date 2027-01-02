@@ -221,8 +221,35 @@ func (sw *SlidingWindow) Allow(ctx context.Context, key string) (bool, error) {
 	return res == 1, nil
 }
 
+// KeyedHTTPOption configures optional behaviors for KeyedHTTPMiddlewareWithOptions.
+type KeyedHTTPOption func(*keyedHTTPConfig)
+
+type keyedHTTPConfig struct {
+	failClosed bool
+}
+
+// WithFailClosed makes KeyedHTTPMiddlewareWithOptions return 503 Service Unavailable
+// when the Redis rate-limit backend is unreachable instead of failing open.
+func WithFailClosed() KeyedHTTPOption {
+	return func(cfg *keyedHTTPConfig) {
+		cfg.failClosed = true
+	}
+}
+
 // KeyedHTTPMiddleware enforces per-key rate limits via sw on a standard net/http handler.
 func KeyedHTTPMiddleware(sw *SlidingWindow, keyFn func(*http.Request) string, next http.Handler) http.Handler {
+	return KeyedHTTPMiddlewareWithOptions(sw, keyFn, next)
+}
+
+// KeyedHTTPMiddlewareWithOptions enforces per-key rate limits via sw with configurable
+// backend-error policy (such as WithFailClosed for security-sensitive auth endpoints).
+func KeyedHTTPMiddlewareWithOptions(sw *SlidingWindow, keyFn func(*http.Request) string, next http.Handler, opts ...KeyedHTTPOption) http.Handler {
+	var cfg keyedHTTPConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if sw == nil {
 			if next != nil {
@@ -244,6 +271,11 @@ func KeyedHTTPMiddleware(sw *SlidingWindow, keyFn func(*http.Request) string, ne
 		}
 		allowed, err := sw.Allow(r.Context(), key)
 		if err != nil {
+			if cfg.failClosed {
+				slog.WarnContext(r.Context(), "ratelimit redis backend error; failing closed", "key", key, "error", err)
+				solumerrors.WriteCodeHTTP(w, http.StatusServiceUnavailable, solumerrors.ECInternalError, "rate limit backend unavailable", nil, "")
+				return
+			}
 			slog.WarnContext(r.Context(), "ratelimit redis backend error; failing open", "key", key, "error", err)
 			if next != nil {
 				next.ServeHTTP(w, r)

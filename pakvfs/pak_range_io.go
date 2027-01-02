@@ -174,6 +174,9 @@ func (p *RemotePak) ReadChunkedEntryRange(
 	if offset < 0 || length < 0 {
 		return nil, fmt.Errorf("pak chunked range [%d, +%d) on %q: %w", offset, length, virtualPath, vfs.ErrInvalidPath)
 	}
+	if length > pakMaxEntryCacheBytes {
+		return nil, fmt.Errorf("pak chunked range length %d exceeds max %d: %w", length, pakMaxEntryCacheBytes, vfs.ErrInvalidPath)
+	}
 	entry, ok := p.FindEntry(virtualPath)
 	if !ok {
 		return nil, fmt.Errorf("pak entry %q: %w", virtualPath, vfs.ErrNotFound)

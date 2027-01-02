@@ -7,14 +7,21 @@ package proc
 import (
 	"os/exec"
 	"syscall"
+
+	coreprocgroup "github.com/dervgen/solum/core/procgroup"
 )
 
-// ConfigureWorkerCmd places cmd in a dedicated process group with Pdeathsig=SIGTERM on Linux.
+// ConfigureWorkerCmd places cmd in a dedicated process group with Pdeathsig=SIGTERM on Linux,
+// preserving any pre-existing cmd.SysProcAttr fields.
 func ConfigureWorkerCmd(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setpgid:   true,
-		Pdeathsig: syscall.SIGTERM,
+	if cmd == nil {
+		return
 	}
+	coreprocgroup.SetProcessGroup(cmd)
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Pdeathsig = syscall.SIGTERM
 }
 
 // AttachWorkerJob returns a no-op cleanup on Linux because Pdeathsig is applied at fork time.

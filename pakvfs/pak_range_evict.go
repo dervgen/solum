@@ -203,9 +203,6 @@ func (c *PakRangeCache) writeCachedFile(subDir, name string, data []byte) error 
 	if c == nil || subDir == "" {
 		return nil
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	if err := os.MkdirAll(subDir, 0o750); err != nil {
 		return fmt.Errorf("pak cache mkdir: %w", err)
 	}
@@ -242,10 +239,13 @@ func (c *PakRangeCache) writeCachedFile(subDir, name string, data []byte) error 
 		return fmt.Errorf("pak cache rename temp: %w", renameErr)
 	}
 	cleanup = false
+
+	c.mu.Lock()
 	c.recordCacheWriteLocked(filepath.Join(subDir, name), int64(len(data)), time.Now(), name == pakTocCacheFileName)
 	if c.maxCacheBytes > 0 && c.totalBytes.Load() > c.maxCacheBytes {
 		c.evictLRUUnderLock()
 	}
+	c.mu.Unlock()
 	return nil
 }
 

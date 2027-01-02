@@ -181,11 +181,18 @@ func ExecuteWithAdvisoryLock(ctx context.Context, pool *pgxpool.Pool, lockKey in
 		return fmt.Errorf("postgres: advisory lock %d already held", lockKey)
 	}
 
-	// Always release the advisory lock.
+	// Always release the advisory lock with a bounded cleanup timeout; if unlock fails,
+	// close the underlying connection so the pool never reuses a session still holding the lock.
 	defer func() {
-		unlockCtx := context.WithoutCancel(ctx)
+		unlockCtx, unlockCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer unlockCancel()
 		if _, unlockErr := conn.Exec(unlockCtx, "SELECT pg_advisory_unlock($1)", lockKey); unlockErr != nil {
-			slog.Warn("postgres failed to release advisory lock", "lock_key", lockKey, "error", unlockErr)
+			slog.Warn("postgres failed to release advisory lock; closing poisoned connection", "lock_key", lockKey, "error", unlockErr)
+			if rawConn := conn.Conn(); rawConn != nil {
+				if closeErr := rawConn.Close(unlockCtx); closeErr != nil {
+					slog.Warn("postgres failed to close poisoned connection", "lock_key", lockKey, "error", closeErr)
+				}
+			}
 		}
 	}()
 
@@ -214,9 +221,12 @@ func executeTxBody(ctx context.Context, tx pgx.Tx, fn TxFunc) (retErr error) {
 	panicked := true
 	defer func() {
 		if panicked {
-			// Use WithoutCancel to ensure rollback even if ctx is canceled.
-			rollbackCtx := context.WithoutCancel(ctx)
-			_ = tx.Rollback(rollbackCtx)
+			// Use bounded WithoutCancel to ensure rollback even if ctx is canceled without hanging forever.
+			rollbackCtx, rollbackCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer rollbackCancel()
+			if rbErr := tx.Rollback(rollbackCtx); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+				slog.Warn("postgres deferred rollback failed", "error", rbErr)
+			}
 		}
 	}()
 
@@ -228,9 +238,12 @@ func executeTxBody(ctx context.Context, tx pgx.Tx, fn TxFunc) (retErr error) {
 	}()
 
 	if err := fn(ctx, tx); err != nil {
-		// Rollback with uncancellable context.
-		rollbackCtx := context.WithoutCancel(ctx)
-		_ = tx.Rollback(rollbackCtx)
+		// Rollback with bounded uncancellable context.
+		rollbackCtx, rollbackCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer rollbackCancel()
+		if rbErr := tx.Rollback(rollbackCtx); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+			slog.Warn("postgres error rollback failed", "error", rbErr)
+		}
 		panicked = false
 		return err
 	}

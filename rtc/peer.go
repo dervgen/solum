@@ -2,9 +2,11 @@ package rtc
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/pion/webrtc/v4"
 )
@@ -34,6 +36,7 @@ type Peer struct {
 	OnConnected    func()
 	OnDisconnected func()
 	onMessage      func(data []byte)
+	iceTimer       *time.Timer
 	taskID         string
 	cfg            Config
 	mu             sync.RWMutex
@@ -60,6 +63,9 @@ func (p *Peer) SetOnDisconnected(fn func()) {
 // connection state callbacks. Call [Peer.CreateOffer] to initiate
 // the signaling handshake.
 func NewOfferer(taskID string, cfg Config, sendSignal SignalSender) (*Peer, error) {
+	if sendSignal == nil {
+		return nil, errors.New("rtc: sendSignal callback is required")
+	}
 	if len(cfg.ICEServers) == 0 {
 		cfg.ICEServers = DefaultConfig().ICEServers
 	}
@@ -97,6 +103,9 @@ func NewOfferer(taskID string, cfg Config, sendSignal SignalSender) (*Peer, erro
 // for Go-side integration tests. The Flutter mobile client implements the
 // answerer role using flutter_webrtc instead.
 func NewAnswerer(taskID string, cfg Config, sendSignal SignalSender) (*Peer, error) {
+	if sendSignal == nil {
+		return nil, errors.New("rtc: sendSignal callback is required")
+	}
 	if len(cfg.ICEServers) == 0 {
 		cfg.ICEServers = DefaultConfig().ICEServers
 	}
@@ -138,6 +147,7 @@ func (p *Peer) attachAnswererDataChannel(dc *webrtc.DataChannel) {
 
 	dc.OnOpen(func() {
 		slog.Info("rtc answerer DataChannel opened", "task_id", p.taskID)
+		p.stopICETimer()
 		p.mu.Lock()
 		p.connected = true
 		onConnected := p.OnConnected
@@ -167,6 +177,7 @@ func (p *Peer) setupOffererCallbacks() {
 
 	p.dc.OnOpen(func() {
 		slog.Info("rtc offerer DataChannel opened", "task_id", p.taskID)
+		p.stopICETimer()
 		p.mu.Lock()
 		p.connected = true
 		onConnected := p.OnConnected
@@ -180,6 +191,49 @@ func (p *Peer) setupOffererCallbacks() {
 		p.connected = false
 		p.mu.Unlock()
 	})
+	p.dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+		p.mu.RLock()
+		handler := p.onMessage
+		p.mu.RUnlock()
+		if handler != nil {
+			handler(msg.Data)
+		}
+	})
+}
+
+func (p *Peer) startICETimer() {
+	if p.cfg.ICETimeout <= 0 {
+		return
+	}
+	p.mu.Lock()
+	if p.closed || p.connected || p.iceTimer != nil {
+		p.mu.Unlock()
+		return
+	}
+	p.iceTimer = time.AfterFunc(p.cfg.ICETimeout, func() {
+		p.mu.Lock()
+		if p.closed || p.connected {
+			p.mu.Unlock()
+			return
+		}
+		onDisconnected := p.OnDisconnected
+		p.mu.Unlock()
+		slog.Warn("rtc ICE handshake timed out", "task_id", p.taskID, "timeout", p.cfg.ICETimeout)
+		p.sendStateSignal(StateFailed)
+		if onDisconnected != nil {
+			onDisconnected()
+		}
+	})
+	p.mu.Unlock()
+}
+
+func (p *Peer) stopICETimer() {
+	p.mu.Lock()
+	if p.iceTimer != nil {
+		p.iceTimer.Stop()
+		p.iceTimer = nil
+	}
+	p.mu.Unlock()
 }
 
 func (p *Peer) setupICECallback() {
@@ -218,6 +272,7 @@ func (p *Peer) setupConnectionStateCallback() {
 		slog.Debug("rtc peer state changed", "task_id", p.taskID, "state", state.String())
 		switch state {
 		case webrtc.PeerConnectionStateConnected:
+			p.stopICETimer()
 			p.sendStateSignal(StateConnected)
 
 		case webrtc.PeerConnectionStateFailed:
@@ -256,6 +311,7 @@ func (p *Peer) CreateOffer() error {
 	if err != nil {
 		return fmt.Errorf("rtc: marshal offer: %w", err)
 	}
+	p.startICETimer()
 	return p.sendSignal(Signal{Type: SignalOffer, TaskID: p.taskID, Payload: payload})
 }
 
@@ -273,12 +329,22 @@ func (p *Peer) CreateAnswer() error {
 	if err != nil {
 		return fmt.Errorf("rtc: marshal answer: %w", err)
 	}
+	p.startICETimer()
 	return p.sendSignal(Signal{Type: SignalAnswer, TaskID: p.taskID, Payload: payload})
 }
 
 // HandleSignal processes an incoming signaling message from the remote peer.
 // It handles SDP offers, answers, and ICE candidates.
 func (p *Peer) HandleSignal(sig Signal) error {
+	p.mu.RLock()
+	closed := p.closed
+	p.mu.RUnlock()
+	if closed {
+		return errors.New("rtc: peer is closed")
+	}
+	if sig.TaskID != "" && sig.TaskID != p.taskID {
+		return fmt.Errorf("rtc: signal task_id %q does not match peer task_id %q", sig.TaskID, p.taskID)
+	}
 	switch sig.Type {
 	case SignalOffer:
 		var sdp webrtc.SessionDescription
@@ -338,6 +404,10 @@ func (p *Peer) Close() error {
 	}
 	p.closed = true
 	p.connected = false
+	if p.iceTimer != nil {
+		p.iceTimer.Stop()
+		p.iceTimer = nil
+	}
 	dc := p.dc
 	pc := p.pc
 	p.mu.Unlock()
