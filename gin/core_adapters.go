@@ -15,18 +15,55 @@ import (
 	"github.com/dervgen/solum/core/httpmw"
 	"github.com/dervgen/solum/core/i18n"
 	"github.com/dervgen/solum/core/spa"
+	"github.com/dervgen/solum/core/tenant"
 	"github.com/gin-gonic/gin"
 	"github.com/go-playground/validator/v10"
 )
 
-const localeGinKey = "solum.locale"
+const (
+	localeGinKey      = "solum.locale"
+	tenantScopeGinKey = "solum.tenant_scope"
+)
 
-// RespondError writes a unified Solum JSON error envelope to a Gin context.
-func RespondError(c *gin.Context, httpStatus int, code solumerrors.ErrorCode, message string, details any) {
-	solumerrors.WriteCodeHTTP(c.Writer, httpStatus, code, message, details, "")
+func requestIDFromGin(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+	if v, ok := c.Get(httpmw.RequestIDContextKey); ok {
+		if s, ok := v.(string); ok && s != "" {
+			return s
+		}
+	}
+	if c.Request != nil {
+		if id := httpmw.RequestIDFromContext(c.Request.Context()); id != "" {
+			return id
+		}
+	}
+	return ""
 }
 
-// RespondAppError writes err (or a sanitized 500 error) as a unified JSON envelope.
+// RespondError writes a unified Solum JSON error envelope to a Gin context,
+// automatically populating request_id when present in Gin or request context.
+func RespondError(c *gin.Context, httpStatus int, code solumerrors.ErrorCode, message string, details any) {
+	RespondErrorWithHint(c, httpStatus, code, message, details, "")
+}
+
+// RespondErrorWithHint writes a unified Solum JSON error envelope with an
+// actionable agent_fix_hint and correlation request_id.
+func RespondErrorWithHint(c *gin.Context, httpStatus int, code solumerrors.ErrorCode, message string, details any, fixHint string) {
+	solumerrors.WriteCodeHTTPWithOptions(
+		c.Writer,
+		httpStatus,
+		code,
+		message,
+		solumerrors.WithRespondDetails(details),
+		solumerrors.WithRespondHint(fixHint),
+		solumerrors.WithRespondRequestID(requestIDFromGin(c)),
+	)
+}
+
+// RespondAppError writes err (or a sanitized 500 error) as a unified JSON envelope,
+// automatically attaching request_id when present.
 func RespondAppError(c *gin.Context, err error) {
 	var ve validator.ValidationErrors
 	if errors.As(err, &ve) {
@@ -38,10 +75,44 @@ func RespondAppError(c *gin.Context, err error) {
 				"param": fe.Param(),
 			})
 		}
-		RespondError(c, http.StatusBadRequest, solumerrors.ECValidationFailed, "validation failed", fields)
+		RespondErrorWithHint(c, http.StatusBadRequest, solumerrors.ECValidationFailed, "validation failed", fields, "fix the reported request validation fields and retry")
 		return
 	}
-	solumerrors.WriteHTTP(c.Writer, err)
+	solumerrors.WriteHTTPWithOptions(c.Writer, err, solumerrors.WithRespondRequestID(requestIDFromGin(c)))
+}
+
+// TenantScope returns a Gin middleware resolving canonical multi-tenant headers
+// (X-Org-ID, X-Workspace-ID, X-User-ID with read-only X-Tenant-ID fallback)
+// into both Gin context and standard request context.
+func TenantScope() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		s := tenant.FromRequest(c.Request)
+		c.Set(tenantScopeGinKey, s)
+		if c.Request != nil {
+			c.Request = c.Request.WithContext(tenant.WithContext(c.Request.Context(), s))
+		}
+		c.Next()
+	}
+}
+
+// TenantScopeFromGin retrieves the canonical multi-tenant Scope from Gin or
+// request context, falling back to resolving directly from request headers.
+func TenantScopeFromGin(c *gin.Context) tenant.Scope {
+	if c == nil {
+		return tenant.Scope{}
+	}
+	if v, ok := c.Get(tenantScopeGinKey); ok {
+		if s, ok := v.(tenant.Scope); ok {
+			return s
+		}
+	}
+	if c.Request != nil {
+		if s, ok := tenant.FromContext(c.Request.Context()); ok {
+			return s
+		}
+		return tenant.FromRequest(c.Request)
+	}
+	return tenant.Scope{}
 }
 
 // RequestID returns a Gin middleware propagating sanitized X-Request-ID headers.
