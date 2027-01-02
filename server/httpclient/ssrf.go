@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"net/http"
-	"net/netip"
 
 	"github.com/dervgen/solum/core/netguard"
 )
@@ -48,5 +47,3 @@ func newSSRFSafeDialContextWithResolver(
 ) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return netguard.SafeDialContextWithLookup(base, netguard.Policy{AllowPrivate: allowPrivate}, lookup)
 }
-
-var _ = netip.Addr{}

@@ -110,8 +110,27 @@ func DecodeAuto(data []byte) (*DecodedFrame, error) {
 }
 
 // DecodePNG decodes an 8-bit or 16-bit PNG stream into a linear float32 RGBA DecodedFrame.
+// Bounds input size to DefaultMaxFrameBytes and validates pixel dimensions via png.DecodeConfig
+// before allocating pixel buffers.
 func DecodePNG(r io.Reader) (*DecodedFrame, error) {
-	img, err := png.Decode(r)
+	raw, err := io.ReadAll(io.LimitReader(r, DefaultMaxFrameBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("hdr: read png stream: %w", err)
+	}
+	if int64(len(raw)) > DefaultMaxFrameBytes {
+		return nil, fmt.Errorf("hdr: png stream exceeds %d byte limit", DefaultMaxFrameBytes)
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("hdr: decode png config: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > math.MaxInt32 || cfg.Height > math.MaxInt32 {
+		return nil, errors.New("hdr: empty or oversized png bounds")
+	}
+	if uint64(cfg.Width)*uint64(cfg.Height) > MaxImagePixels {
+		return nil, fmt.Errorf("hdr: png pixel count %d exceeds limit", uint64(cfg.Width)*uint64(cfg.Height))
+	}
+	img, err := png.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, fmt.Errorf("hdr: decode png: %w", err)
 	}
@@ -188,7 +207,6 @@ func DecodeEXRWithLimit(r io.Reader, maxBytes int64) (*DecodedFrame, error) {
 		return nil, fmt.Errorf("hdr: unsupported OpenEXR compression %d (supported: NONE=0, ZIPS=2, ZIP=3)", hdr.compression)
 	}
 
-	widthInt := int(hdr.width)
 	heightInt := int(hdr.height)
 	numBlocks := (heightInt + linesPerBlock - 1) / linesPerBlock
 	offsetTableBytes := numBlocks * 8
@@ -200,6 +218,10 @@ func DecodeEXRWithLimit(r io.Reader, maxBytes int64) (*DecodedFrame, error) {
 		offsets[i] = binary.LittleEndian.Uint64(data[pos+i*8 : pos+(i+1)*8])
 	}
 
+	const maxEXRChannels = 64
+	if len(hdr.channels) > maxEXRChannels {
+		return nil, fmt.Errorf("hdr: OpenEXR channel count %d exceeds limit %d", len(hdr.channels), maxEXRChannels)
+	}
 	bytesPerPixelLine := 0
 	for _, ch := range hdr.channels {
 		bytesPerPixelLine += exrPixelTypeBytes(ch.pixelType)
@@ -241,7 +263,14 @@ func DecodeEXRWithLimit(r io.Reader, maxBytes int64) (*DecodedFrame, error) {
 		if startLine+blockLines > heightInt {
 			blockLines = heightInt - startLine
 		}
-		rawBlockSize := blockLines * widthInt * bytesPerPixelLine
+		if blockLines <= 0 || bytesPerPixelLine <= 0 {
+			return nil, fmt.Errorf("hdr: OpenEXR block %d invalid dimensions", blockIdx)
+		}
+		rawBlockSize64 := uint64(blockLines) * uint64(hdr.width) * uint64(bytesPerPixelLine)
+		if rawBlockSize64 > uint64(DefaultMaxFrameBytes) {
+			return nil, fmt.Errorf("hdr: OpenEXR block %d uncompressed size %d exceeds limit", blockIdx, rawBlockSize64)
+		}
+		rawBlockSize := int(rawBlockSize64)
 		packedEnd := off64 + 8 + uint64(packedSize32)
 		packed := data[off64+8 : packedEnd]
 

@@ -10,7 +10,7 @@ import (
 
 // cloneFileReflink performs a zero-copy APFS clone on macOS via `cp -c` without CGO.
 func CloneFileReflink(srcPath, dstPath string, mode os.FileMode) error {
-	cmd := exec.Command("cp", "-c", srcPath, dstPath)
+	cmd := exec.Command("cp", "-c", "--", srcPath, dstPath)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		_ = os.Remove(dstPath)
 		return fmt.Errorf("apfs clonefile: %w (%s)", err, string(out))

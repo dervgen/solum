@@ -50,7 +50,7 @@ test-workspace:
   for m in core server pg redis otel gin rtc pakvfs grpcutil pal sandbox updater mcp testkit hdr telemetry; do \
     if [ -f "$m/go.mod" ]; then \
       echo "==> GOWORK go test -race ($m)"; \
-      (cd "$m" && GOWORK="$workfile" CGO_ENABLED=1 go test -race ./...); \
+      (cd "$m" && GOTOOLCHAIN=local GOWORK="$workfile" CGO_ENABLED=1 go test -race ./...); \
     fi; \
   done
 
@@ -74,6 +74,6 @@ vuln:
   for m in core server pg redis otel gin rtc pakvfs grpcutil pal sandbox updater mcp testkit hdr telemetry; do \
     if [ -f "$m/go.mod" ]; then \
       echo "==> govulncheck ($m)"; \
-      (cd "$m" && govulncheck ./...); \
+      (cd "$m" && GOTOOLCHAIN=local govulncheck ./...); \
     fi; \
   done

@@ -63,8 +63,10 @@ related_repos: [solum, all-overview, passport, foundary, castra, asset-vault, re
 
 | 模块目录 | 依赖层级 | 职责与核心能力 |
 |---|:---:|---|
-| `core/` | 零三方依赖 | `netguard` SSRF 防护、`tenant` 多租户头、`redact` 脱敏、`errors` 错误模型、`httpmw`/`health`/`coord`/`vfs` 等 36 包基础原语 |
-| `pal/` | 零三方依赖 | 跨平台原子文件落盘（`atomicfile`）、文件锁（`flock`）与进程/信号生命周期封装 |
+| `core/` | 零三方依赖 | `netguard` SSRF 防护、`tenant` 多租户头、`redact` 脱敏、`errors` 错误模型、`atomicfile`/`httpmw`/`health`/`coord`/`vfs` 等 36 包基础原语 |
+| `pal/` | `core`（测试含 `goleak`） | 跨平台 peer-cred IPC（`ipc`）、CoW（`cow`）、硬件探针（`hwprobe`）、系统信息（`sysinfo`）、浏览器（`browser`）与进程组（`proc`） |
+| `server/` & `sandbox/` | 轻量核心扩展 | 纯 `net/http` 服务端原语（`authmw`/`config`/`httpserver`/`oidcsso`/`m2m`/`log`）与 Linux `bwrap` / UDS 预热代理沙箱 |
+| `updater/` & `testkit/` | 极简系统/测试 | Ed25519+SHA-256 原子升级防回滚（0 三方依赖）与集成测试脚手架（`env`/`jwt`/`httpc`/`assert`/`chaos`/`contract`/`mockbin`） |
 | `hdr/` & `pakvfs/` | 轻量纯 Go | 纯 Go HDR/EXR 解析与 `.flpk` 包只读 VFS 零拷贝读取器 |
 | `telemetry/` & `otel/` | 观测适配 | 进程内轻量遥测追踪与 OpenTelemetry / Prometheus 指标导出适配 |
 | `gin/` & `grpcutil/` | Web/RPC 适配 | 统一 Gin 中间件（鉴权/限流/结构化错误/请求追踪）与 gRPC 拦截器 |

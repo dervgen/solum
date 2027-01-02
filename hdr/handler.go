@@ -110,9 +110,20 @@ func NewHandler(opts HandlerOptions) http.Handler {
 	return mux
 }
 
+func extractHDRScopeHeaders(r *http.Request) (string, string) {
+	org := strings.TrimSpace(r.Header.Get("X-Org-ID"))
+	if org == "" {
+		org = strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
+	}
+	ws := strings.TrimSpace(r.Header.Get("X-Workspace-ID"))
+	if ws == "" {
+		ws = strings.TrimSpace(r.Header.Get("X-Project-ID"))
+	}
+	return org, ws
+}
+
 func defaultHeaderScopeResolver(r *http.Request) string {
-	tenantID := strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
-	projectID := strings.TrimSpace(r.Header.Get("X-Project-ID"))
+	tenantID, projectID := extractHDRScopeHeaders(r)
 	if tenantID == "" && projectID == "" {
 		return ""
 	}
@@ -141,7 +152,7 @@ func (h *httpHandler) resolveFrame(r *http.Request, id string) (*DecodedFrame, e
 	case h.trustHeaderScope:
 		scope = defaultHeaderScopeResolver(r)
 	default:
-		if strings.TrimSpace(r.Header.Get("X-Tenant-ID")) != "" || strings.TrimSpace(r.Header.Get("X-Project-ID")) != "" {
+		if org, ws := extractHDRScopeHeaders(r); org != "" || ws != "" {
 			return nil, errUntrustedScopeHeaders
 		}
 	}
