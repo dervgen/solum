@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"path"
@@ -722,7 +723,10 @@ func extractTarGzSafely(archivePath, installAbs string, maxFileBytes int64) (ext
 		}
 	}()
 
-	maxTotalBytes := maxFileBytes * 4
+	maxTotalBytes := int64(math.MaxInt64)
+	if maxFileBytes <= math.MaxInt64/4 {
+		maxTotalBytes = maxFileBytes * 4
+	}
 	if maxTotalBytes < DefaultMaxArchiveBytes {
 		maxTotalBytes = DefaultMaxArchiveBytes
 	}
@@ -819,11 +823,15 @@ func extractTarGzSafely(archivePath, installAbs string, maxFileBytes int64) (ext
 }
 
 func isProtectedFilename(base string) bool {
+	trimmed := strings.TrimRight(base, ". ")
 	if _, ok := ProtectedFilenames[base]; ok {
 		return true
 	}
+	if _, ok := ProtectedFilenames[trimmed]; ok {
+		return true
+	}
 	for name := range ProtectedFilenames {
-		if strings.EqualFold(name, base) {
+		if strings.EqualFold(name, base) || strings.EqualFold(name, trimmed) {
 			return true
 		}
 	}
@@ -875,8 +883,8 @@ func isWithinRoot(cleanRoot, target string) bool {
 }
 
 func isProtectedOrMetadataFilename(name string) bool {
-	if _, ok := ProtectedFilenames[name]; ok {
+	if isProtectedFilename(name) {
 		return true
 	}
-	return name == ".DS_Store" || strings.HasPrefix(name, "._")
+	return strings.EqualFold(name, ".DS_Store") || strings.HasPrefix(name, "._")
 }

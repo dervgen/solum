@@ -125,15 +125,15 @@ func replayWALRoot(root *os.Root, baseName string, mem *MemoryStore) (int64, err
 	lineIdx := 0
 
 	for {
-		rawLine, readErr := reader.ReadBytes('\n')
-		if len(rawLine) == 0 && errors.Is(readErr, io.EOF) {
+		rawLine, exceeded, readErr := readBoundedLine(reader, defaultWALMaxLineBytes)
+		if len(rawLine) == 0 && !exceeded && errors.Is(readErr, io.EOF) {
 			break
 		}
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			return 0, fmt.Errorf("telemetry: read WAL %s: %w", baseName, readErr)
 		}
 		lineIdx++
-		if len(rawLine) > defaultWALMaxLineBytes {
+		if exceeded {
 			return 0, fmt.Errorf("telemetry: WAL line %d exceeds max size %d", lineIdx, defaultWALMaxLineBytes)
 		}
 		lineBytes := int64(len(rawLine))
@@ -168,6 +168,24 @@ func replayWALRoot(root *os.Root, baseName string, mem *MemoryStore) (int64, err
 		}
 	}
 	return validBytes, nil
+}
+
+func readBoundedLine(reader *bufio.Reader, maxBytes int) ([]byte, bool, error) {
+	var buf []byte
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		if len(buf)+len(chunk) > maxBytes {
+			return nil, true, nil
+		}
+		buf = append(buf, chunk...)
+		if err == nil {
+			return buf, false, nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return buf, false, err
+	}
 }
 
 func applyWALLine(ctx context.Context, mem *MemoryStore, line string) error {

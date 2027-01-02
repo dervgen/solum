@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"io"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -235,9 +236,9 @@ func DecodeEXRWithLimit(r io.Reader, maxBytes int64) (*DecodedFrame, error) {
 		return nil, errors.New("hdr: OpenEXR header contains no channels")
 	}
 
-	// Pre-validate all block offsets, packed sizes, non-overlapping spans, and cumulative
-	// decompressed bytes BEFORE allocating the output RGBA buffer to prevent OOM and
-	// duplicate-offset decompression amplification bombs.
+	// Pre-validate all block offsets, packed sizes, non-overlapping byte spans and scanlines,
+	// and cumulative decompressed bytes BEFORE allocating the output RGBA buffer to prevent
+	// OOM and duplicate/overlapping-block decompression amplification bombs.
 	type exrBlockSpec struct {
 		off64        uint64
 		packedSize   uint64
@@ -246,15 +247,26 @@ func DecodeEXRWithLimit(r io.Reader, maxBytes int64) (*DecodedFrame, error) {
 		rawBlockSize int
 	}
 	blockSpecs := make([]exrBlockSpec, numBlocks)
-	seenOffsets := make(map[uint64]struct{}, numBlocks)
-	seenStartLines := make(map[int]struct{}, numBlocks)
+	coveredLines := make([]bool, heightInt)
+	type byteSpan struct {
+		start uint64
+		end   uint64
+	}
+	spans := make([]byteSpan, numBlocks)
 	maxTotalDecompressed := uint64(DefaultMaxFrameBytes) * 2
+	if maxBytes > 0 {
+		callerCap := uint64(maxBytes)
+		if callerCap <= math.MaxUint64/2 {
+			callerCap *= 2
+		} else {
+			callerCap = math.MaxUint64
+		}
+		if callerCap < maxTotalDecompressed {
+			maxTotalDecompressed = callerCap
+		}
+	}
 	var totalDecompressed uint64
 	for blockIdx, off64 := range offsets {
-		if _, dup := seenOffsets[off64]; dup {
-			return nil, fmt.Errorf("hdr: OpenEXR duplicate block offset %d at block %d", off64, blockIdx)
-		}
-		seenOffsets[off64] = struct{}{}
 		if off64 > dataLen || dataLen-off64 < 8 {
 			return nil, fmt.Errorf("hdr: OpenEXR block %d offset %d out of bounds", blockIdx, off64)
 		}
@@ -263,14 +275,12 @@ func DecodeEXRWithLimit(r io.Reader, maxBytes int64) (*DecodedFrame, error) {
 		if packedSize32 < 0 || uint64(packedSize32) > dataLen-(off64+8) {
 			return nil, fmt.Errorf("hdr: OpenEXR block %d invalid packed size %d", blockIdx, packedSize32)
 		}
+		spanEnd := off64 + 8 + uint64(packedSize32)
+		spans[blockIdx] = byteSpan{start: off64, end: spanEnd}
 		startLine := int(yCoord) - int(hdr.yMin)
 		if startLine < 0 || startLine >= heightInt {
 			return nil, fmt.Errorf("hdr: OpenEXR block %d y=%d outside dataWindow", blockIdx, yCoord)
 		}
-		if _, dupLine := seenStartLines[startLine]; dupLine {
-			return nil, fmt.Errorf("hdr: OpenEXR duplicate block start line %d at block %d", startLine, blockIdx)
-		}
-		seenStartLines[startLine] = struct{}{}
 		blockLines := linesPerBlock
 		if startLine+blockLines > heightInt {
 			blockLines = heightInt - startLine
@@ -278,20 +288,46 @@ func DecodeEXRWithLimit(r io.Reader, maxBytes int64) (*DecodedFrame, error) {
 		if blockLines <= 0 || bytesPerPixelLine <= 0 {
 			return nil, fmt.Errorf("hdr: OpenEXR block %d invalid dimensions", blockIdx)
 		}
+		for y := startLine; y < startLine+blockLines; y++ {
+			if coveredLines[y] {
+				return nil, fmt.Errorf("hdr: OpenEXR overlapping scanline %d at block %d", y, blockIdx)
+			}
+			coveredLines[y] = true
+		}
 		rawBlockSize64 := uint64(blockLines) * uint64(hdr.width) * uint64(bytesPerPixelLine)
-		if rawBlockSize64 > uint64(DefaultMaxFrameBytes) {
+		if rawBlockSize64 > uint64(DefaultMaxFrameBytes) || rawBlockSize64 > maxTotalDecompressed {
 			return nil, fmt.Errorf("hdr: OpenEXR block %d uncompressed size %d exceeds limit", blockIdx, rawBlockSize64)
 		}
-		totalDecompressed += rawBlockSize64
-		if totalDecompressed > maxTotalDecompressed {
-			return nil, fmt.Errorf("hdr: OpenEXR cumulative uncompressed size %d exceeds limit %d", totalDecompressed, maxTotalDecompressed)
+		if totalDecompressed > maxTotalDecompressed-rawBlockSize64 {
+			return nil, fmt.Errorf("hdr: OpenEXR cumulative uncompressed size exceeds limit %d", maxTotalDecompressed)
 		}
+		totalDecompressed += rawBlockSize64
 		blockSpecs[blockIdx] = exrBlockSpec{
 			off64:        off64,
 			packedSize:   uint64(packedSize32),
 			startLine:    startLine,
 			blockLines:   blockLines,
 			rawBlockSize: int(rawBlockSize64),
+		}
+	}
+	slices.SortFunc(spans, func(a, b byteSpan) int {
+		if a.start < b.start {
+			return -1
+		}
+		if a.start > b.start {
+			return 1
+		}
+		if a.end < b.end {
+			return -1
+		}
+		if a.end > b.end {
+			return 1
+		}
+		return 0
+	})
+	for i := 1; i < len(spans); i++ {
+		if spans[i].start < spans[i-1].end {
+			return nil, fmt.Errorf("hdr: OpenEXR overlapping block byte spans [%d,%d) and [%d,%d)", spans[i-1].start, spans[i-1].end, spans[i].start, spans[i].end)
 		}
 	}
 

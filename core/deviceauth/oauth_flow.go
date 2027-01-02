@@ -1,5 +1,5 @@
 // Package deviceauth implements a reusable OAuth 2.0 Device Authorization Grant
-// client (RFC 8628) tailored for DervGen Passport SSO endpoints.
+// client (RFC 8628) for OIDC/OAuth 2.0 device authorization endpoints.
 package deviceauth
 
 import (
@@ -203,11 +203,18 @@ func (c *OAuthClient) Poll(ctx context.Context, auth *DeviceAuthorization) (*Tok
 		if !retry {
 			return nil, fmt.Errorf("deviceauth unexpected poll termination")
 		}
-		if !deadline.IsZero() && time.Now().Add(interval).After(deadline) {
-			return nil, ErrOAuthExpiredToken
+		wait := interval
+		if !deadline.IsZero() {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return nil, ErrOAuthExpiredToken
+			}
+			if wait > remaining {
+				wait = remaining
+			}
 		}
 
-		timer := time.NewTimer(interval)
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
