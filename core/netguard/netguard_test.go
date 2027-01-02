@@ -218,3 +218,75 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 	}
 	return u
 }
+
+func TestPlan0435_NetguardPoliciesAndIMDSInvariants(t *testing.T) {
+	// Subdomain of metadata.goog must always be blocked even with AllowPrivate/AllowLoopback.
+	for _, host := range []string{"sub.metadata.goog", "metadata.goog", "100.100.100.200", "fd00:ec2::254"} {
+		for _, pol := range []Policy{
+			{},
+			{AllowPrivate: true},
+			{AllowLoopback: true},
+			{AllowRFC1918: true},
+			{PinnedLoopbackHostPorts: []string{"127.0.0.1:9000"}},
+		} {
+			if err := ValidateHostWithPolicy(host, pol); !errors.Is(err, ErrBlocked) {
+				t.Errorf("host %q must be ErrBlocked under %+v, got %v", host, pol, err)
+			}
+		}
+	}
+
+	// AllowLoopback permits 127.0.0.1 & localhost, still blocks RFC1918 and IMDS.
+	lbPol := Policy{AllowLoopback: true}
+	if err := ValidateURL("http://127.0.0.1:8080/healthz", lbPol); err != nil {
+		t.Fatalf("expected loopback allowed: %v", err)
+	}
+	if err := ValidateURL("http://localhost:8080/healthz", lbPol); err != nil {
+		t.Fatalf("expected localhost allowed: %v", err)
+	}
+	if err := ValidateURL("http://10.0.0.1/secret", lbPol); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("expected RFC1918 blocked under AllowLoopback, got %v", err)
+	}
+
+	// AllowRFC1918 permits 10.0.0.1, still blocks loopback & IMDS.
+	rfcPol := Policy{AllowRFC1918: true}
+	if err := ValidateURL("http://10.0.0.1:8080/api", rfcPol); err != nil {
+		t.Fatalf("expected RFC1918 allowed: %v", err)
+	}
+	if err := ValidateURL("http://127.0.0.1:8080/api", rfcPol); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("expected loopback blocked under AllowRFC1918, got %v", err)
+	}
+
+	// ResolvePinnedLoopbackHostPort accepts explicit loopback literals and rejects hostnames/non-loopback.
+	if hp, ok := ResolvePinnedLoopbackHostPort("http://127.0.0.1:9000/bucket"); !ok || hp != "127.0.0.1:9000" {
+		t.Fatalf("unexpected ResolvePinnedLoopbackHostPort result: %q %v", hp, ok)
+	}
+	if _, ok := ResolvePinnedLoopbackHostPort("http://localhost:9000/bucket"); ok {
+		t.Fatal("expected localhost hostname rejected by ResolvePinnedLoopbackHostPort")
+	}
+	if _, ok := ResolvePinnedLoopbackHostPort("http://169.254.169.254:80/latest"); ok {
+		t.Fatal("expected IMDS rejected by ResolvePinnedLoopbackHostPort")
+	}
+
+	// PinnedLoopbackHostPorts permits exact match and rejects other loopback ports.
+	pinPol := Policy{PinnedLoopbackHostPorts: []string{"127.0.0.1:9000"}}
+	if err := ValidateURL("http://127.0.0.1:9000/obj", pinPol); err != nil {
+		t.Fatalf("expected pinned loopback allowed: %v", err)
+	}
+	if err := ValidateURL("http://127.0.0.1:9001/obj", pinPol); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("expected unpinned loopback port blocked, got %v", err)
+	}
+
+	// StripAuthOnCrossHostRedirect removes Authorization on cross-host redirect.
+	redir := CheckRedirect(Policy{MaxRedirects: 3, StripAuthOnCrossHostRedirect: true})
+	prevReq := &http.Request{URL: mustParseURL(t, "https://assets.example.com/a")}
+	nextReq := &http.Request{
+		URL:    mustParseURL(t, "https://cdn.other.example.com/b"),
+		Header: http.Header{"Authorization": []string{"Bearer top-secret"}},
+	}
+	if err := redir(nextReq, []*http.Request{prevReq}); err != nil {
+		t.Fatalf("unexpected redirect error: %v", err)
+	}
+	if got := nextReq.Header.Get("Authorization"); got != "" {
+		t.Fatalf("expected Authorization stripped on cross-host redirect, got %q", got)
+	}
+}

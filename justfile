@@ -1,5 +1,8 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+# Unified top-level ecosystem check entry point (PLAN-0435 / GCC-06)
+check: fmt-check lint test
+
 # Run race tests across all present Go modules
 test:
   for m in core server pg redis otel gin rtc pakvfs grpcutil pal sandbox updater mcp testkit hdr telemetry; do \
